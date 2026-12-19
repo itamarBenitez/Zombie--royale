@@ -25,7 +25,7 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.95;
+renderer.toneMappingExposure = 1.1;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x4a5c54);
@@ -47,7 +47,7 @@ sunLight.shadow.bias = -0.0015;
 scene.add(sunLight);
 scene.add(sunLight.target);
 
-const ambient = new THREE.AmbientLight(0x8a978c, 1.05);
+const ambient = new THREE.AmbientLight(0x8a978c, 1.3);
 scene.add(ambient);
 const warm = new THREE.DirectionalLight(0xffb27a, 0.4);
 warm.position.set(80, 40, 60);
@@ -128,8 +128,10 @@ function buildTerrainGeometry(size, segments) {
   const geo = new THREE.BufferGeometry();
   const verts = [], uvs = [], indices = [], colors = [];
   const half = size / 2;
-  const burnColor = new THREE.Color(0x241c16);
-  const scorchColor = new THREE.Color(0x3a3024);
+  // também um pouco mais claras que o original — multiplicam a cor da textura, então muito
+  // escuras aqui deixavam qualquer trecho "queimado" preto mesmo com o chão já mais claro
+  const burnColor = new THREE.Color(0x3c3024);
+  const scorchColor = new THREE.Color(0x544537);
   const grassColor = new THREE.Color(0xffffff);
   for (let j = 0; j <= segments; j++) {
     for (let i = 0; i <= segments; i++) {
@@ -163,20 +165,23 @@ function buildTerrainGeometry(size, segments) {
 }
 
 function groundTexture() {
+  // cor de base original (#2c3d26) era escura demais — não dava pra notar no mapa pequeno (as
+  // construções/decoração cobriam quase tudo), mas no mapa de 1,5km tem trechos enormes de chão
+  // aberto entre os POIs, e esse verde quase preto dominava a tela inteira (virava "ecrã preto")
   const cv = document.createElement('canvas'); cv.width = cv.height = 512;
   const ctx = cv.getContext('2d');
-  ctx.fillStyle = '#2c3d26'; ctx.fillRect(0, 0, 512, 512);
+  ctx.fillStyle = '#596b45'; ctx.fillRect(0, 0, 512, 512);
   for (let i = 0; i < 11000; i++) {
     const x = Math.random() * 512, y = Math.random() * 512;
     const v = Math.random();
-    ctx.fillStyle = v < .5 ? 'rgba(40,58,34,0.5)' : v < .8 ? 'rgba(60,70,42,0.4)' : 'rgba(80,66,46,0.35)';
+    ctx.fillStyle = v < .5 ? 'rgba(78,98,64,0.5)' : v < .8 ? 'rgba(104,116,78,0.4)' : 'rgba(126,108,80,0.35)';
     const s = 1.5 + Math.random() * 3.5;
     ctx.fillRect(x, y, s, s);
   }
   for (let i = 0; i < 14; i++) {
     const cx = Math.random() * 512, cy = Math.random() * 512, r = 30 + Math.random() * 80;
     const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-    grad.addColorStop(0, 'rgba(70,58,40,0.45)'); grad.addColorStop(1, 'rgba(70,58,40,0)');
+    grad.addColorStop(0, 'rgba(112,94,66,0.4)'); grad.addColorStop(1, 'rgba(112,94,66,0)');
     ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
   }
   const tex = new THREE.CanvasTexture(cv);
@@ -188,14 +193,18 @@ function groundTexture() {
 let groundMesh = null;
 function buildTerrain() {
   const size = MAP_SIZE * 2 + 60;
-  const segments = 110;
+  // nº de segmentos escala com o tamanho do mapa (senão o terreno de 1,5km ficaria com um
+  // quadriculado bem mais grosso/visível que o mapa pequeno original tinha), só que com teto —
+  // sem teto a malha ficava enorme (118 mil vértices) e travava o carregamento por vários segundos
+  const segments = Math.min(190, Math.round(110 * (size / 500)));
   const geo = buildTerrainGeometry(size, segments);
   const mat = new THREE.MeshStandardMaterial({ map: groundTexture(), roughness: 1, vertexColors: true });
+  if (groundMesh) scene.remove(groundMesh); // reconstrói do tamanho certo quando MAP_SIZE muda (depois do "welcome")
   groundMesh = new THREE.Mesh(geo, mat);
   groundMesh.receiveShadow = true;
   scene.add(groundMesh);
 }
-buildTerrain();
+buildTerrain(); // chão provisório (tamanho padrão) só pra ter algo visível antes de conectar
 
 // ---------- carregamento de assets glTF reais (CC0 — ver public/assets/CREDITS.md) ----------
 const loader = new GLTFLoader();
@@ -553,8 +562,6 @@ function placeAt(obj, x, z, ry = 0) {
   return obj;
 }
 
-const GRAVEYARD_POI_INDEX = 2; // "Hospital de Campanha" ganha um toque de cemitério/necrópole
-const MARKET_POI_INDEX = 4; // "Posto de Gasolina" ganha um mercadinho abandonado saqueável
 const BARRICADE_DOOR_KEYS = ['barricade-doorway-a', 'barricade-doorway-b', 'barricade-doorway-c'];
 const BARRICADE_WIN_KEYS = ['barricade-window-a', 'barricade-window-b', 'barricade-window-c'];
 const CRYPT_KEYS = ['crypt-a', 'crypt-b', 'crypt-small'];
@@ -566,42 +573,102 @@ const CRYPT_KEYS = ['crypt-a', 'crypt-b', 'crypt-small'];
 const HOUSE_SCALE = 3.2;  // casa crua * 3.2 => ~2,4 a 3,6m de altura (térreo de verdade)
 const TOWER_SCALE = 4.0;  // torre/prédio comercial crua * 4.0 => ~3,6 a 15m (prédio de verdade)
 
-function buildPOIs() {
-  POIS.forEach((poi, idx) => {
-    const count = 3 + Math.floor(Math.random() * 3);
-    for (let i = 0; i < count; i++) {
-      const useTower = Math.random() < 0.3;
-      const key = useTower ? TOWER_KEYS[Math.floor(Math.random() * TOWER_KEYS.length)] : HOUSE_KEYS[Math.floor(Math.random() * HOUSE_KEYS.length)];
-      const a = Math.random() * Math.PI * 2, r = Math.random() * poi.r * 0.65;
-      const building = cloneProp(key, useTower ? TOWER_SCALE : HOUSE_SCALE);
-      placeAt(building, poi.x + Math.cos(a) * r, poi.z + Math.sin(a) * r, Math.random() * Math.PI * 2);
-      if (!useTower && Math.random() < 0.7) {
-        // cerca + arvore ao redor de casas, pra ficar com cara de bairro abandonado
-        // (checado: cerca/árvore encostam certinho no chão, sem flutuar — testado com raycasting)
-        // offsets maiores que antes pra não ficar dentro da casa agora que ela é 3.2x maior
-        placeAt(cloneProp('house-fence'), building.position.x + Math.cos(a) * 4.6, building.position.z + Math.sin(a) * 4.6, a + Math.PI / 2);
-        if (Math.random() < 0.6) placeAt(cloneProp(Math.random() < 0.5 ? 'house-tree-small' : 'house-tree-large'), building.position.x - Math.cos(a) * 4.0, building.position.z - Math.sin(a) * 4.0, Math.random() * Math.PI * 2);
-      }
-      // nota: as tábuas de barricada (barricade-window-*/barricade-doorway-*) são modeladas pra
-      // encaixar numa abertura de janela/porta a ~1-1.2m de altura (bbox delas começa acima de
-      // y=0), não no chão — sem a posição real da janela de cada casa, colocá-las soltas no chão
-      // só criava tábuas "flutuando" do nada do lado da casa. Removido até ter um jeito real de
-      // encaixar na parede (ou ancorar via um ponto nomeado no modelo da casa).
+// espalha casas/prédios (bairro comum); useTowerChance e count controlam a densidade, pra dar
+// pra reaproveitar tanto pro "city" normal quanto pro "mall" (shopping), que é só uma cidade
+// mais densa e com muito mais torre/prédio comercial que casa.
+function scatterBuildings(poi, count, useTowerChance) {
+  for (let i = 0; i < count; i++) {
+    const useTower = Math.random() < useTowerChance;
+    const key = useTower ? TOWER_KEYS[Math.floor(Math.random() * TOWER_KEYS.length)] : HOUSE_KEYS[Math.floor(Math.random() * HOUSE_KEYS.length)];
+    const a = Math.random() * Math.PI * 2, r = Math.random() * poi.r * 0.7;
+    const building = cloneProp(key, useTower ? TOWER_SCALE : HOUSE_SCALE);
+    placeAt(building, poi.x + Math.cos(a) * r, poi.z + Math.sin(a) * r, Math.random() * Math.PI * 2);
+    if (!useTower && Math.random() < 0.7) {
+      // cerca + arvore ao redor de casas, pra ficar com cara de bairro abandonado
+      // (checado: cerca/árvore encostam certinho no chão, sem flutuar — testado com raycasting)
+      placeAt(cloneProp('house-fence'), building.position.x + Math.cos(a) * 4.6, building.position.z + Math.sin(a) * 4.6, a + Math.PI / 2);
+      if (Math.random() < 0.6) placeAt(cloneProp(Math.random() < 0.5 ? 'house-tree-small' : 'house-tree-large'), building.position.x - Math.cos(a) * 4.0, building.position.z - Math.sin(a) * 4.0, Math.random() * Math.PI * 2);
     }
-    if (idx === GRAVEYARD_POI_INDEX) {
-      for (let i = 0; i < 6; i++) {
-        const a = Math.random() * Math.PI * 2, r = poi.r * (0.5 + Math.random() * 0.4);
-        const key = Math.random() < 0.5 ? 'coffin' : (Math.random() < 0.5 ? 'cross' : 'cross-wood');
-        placeAt(cloneProp(key), poi.x + Math.cos(a) * r, poi.z + Math.sin(a) * r, Math.random() * Math.PI * 2);
-      }
-      placeAt(cloneProp(CRYPT_KEYS[Math.floor(Math.random() * CRYPT_KEYS.length)]), poi.x + poi.r * 0.3, poi.z - poi.r * 0.3, Math.random() * Math.PI * 2);
-      placeAt(cloneProp('altar-stone'), poi.x, poi.z + poi.r * 0.15, 0);
-    }
-    if (idx === MARKET_POI_INDEX) buildMarket(poi.x - poi.r * 0.3, poi.z + poi.r * 0.25);
+    // nota: as tábuas de barricada (barricade-window-*/barricade-doorway-*) são modeladas pra
+    // encaixar numa abertura de janela/porta a ~1-1.2m de altura (bbox delas começa acima de
+    // y=0), não no chão — sem a posição real da janela de cada casa, colocá-las soltas no chão
+    // só criava tábuas "flutuando" do nada do lado da casa. Removido até ter um jeito real de
+    // encaixar na parede (ou ancorar via um ponto nomeado no modelo da casa).
+  }
+}
+
+// farmácia: prédio comercial pequeno + sinalização vermelha/branca, pra diferenciar do mercado
+function buildPharmacy(poi) {
+  const n = 2 + Math.floor(Math.random() * 2);
+  for (let i = 0; i < n; i++) {
+    const key = TOWER_KEYS.filter(k => k.startsWith('commercial'))[Math.floor(Math.random() * 3)] || 'commercial-a';
+    const a = Math.random() * Math.PI * 2, r = Math.random() * poi.r * 0.5;
+    placeAt(cloneProp(key, TOWER_SCALE * 0.75), poi.x + Math.cos(a) * r, poi.z + Math.sin(a) * r, Math.random() * Math.PI * 2);
+  }
+  const sign = makeLabelSprite('+ Farmácia +', '#ff5a5a', 20);
+  sign.position.set(poi.x, heightAt(poi.x, poi.z) + 5, poi.z);
+  scene.add(sign);
+}
+
+// bosque: só vegetação densa (sem prédio) + um toque de cemitério/zumbi escondido no meio do mato
+function scatterForest(poi) {
+  const n = Math.round(poi.r * 0.9);
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, r = Math.random() * poi.r * 0.92;
+    const key = Math.random() < 0.55 ? 'house-tree-large' : 'house-tree-small';
+    const obj = cloneProp(key, 1.3 + Math.random() * 1.1);
+    placeAt(obj, poi.x + Math.cos(a) * r, poi.z + Math.sin(a) * r, Math.random() * Math.PI * 2);
+  }
+  for (let i = 0; i < 4; i++) {
+    const a = Math.random() * Math.PI * 2, r = poi.r * (0.2 + Math.random() * 0.5);
+    const key = Math.random() < 0.5 ? 'cross' : 'cross-wood';
+    placeAt(cloneProp(key), poi.x + Math.cos(a) * r, poi.z + Math.sin(a) * r, Math.random() * Math.PI * 2);
+  }
+}
+
+// deserto: bem aberto, quase sem cobertura — só pedras espalhadas e talvez 1 construção isolada
+function scatterDesert(poi) {
+  const n = Math.round(poi.r * 0.5);
+  const desertRocks = [['rock_largeA', 3], ['rock_largeB', 3], ['rock_tallA', 2], ['rock_tallB', 2]];
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, r = Math.random() * poi.r * 0.9;
+    const obj = cloneProp(weightedPick(desertRocks));
+    obj.scale.multiplyScalar(0.8 + Math.random() * 0.8);
+    placeAt(obj, poi.x + Math.cos(a) * r, poi.z + Math.sin(a) * r, Math.random() * Math.PI * 2);
+  }
+  if (Math.random() < 0.7) scatterBuildings(poi, 1, 0.2);
+}
+
+// processa um array aos pedaços, um pedaço por frame (requestAnimationFrame), em vez de tudo de
+// uma vez só — construir o mapa inteiro (terreno + ~500 props de decoração + dezenas de prédios)
+// de uma tacada trava a thread principal por vários segundos; nesse tempo o coração do socket.io
+// (ping/pong) não consegue passar e a conexão cai ("transport close") antes do jogador nem entrar
+// no jogo. Espalhando o trabalho em vários frames o navegador consegue respirar entre um pedaço e
+// outro, e a conexão se mantém de pé.
+function runChunked(items, perItem, itemsPerFrame, onDone) {
+  let i = 0;
+  function step() {
+    const end = Math.min(i + itemsPerFrame, items.length);
+    for (; i < end; i++) perItem(items[i], i);
+    if (i < items.length) requestAnimationFrame(step);
+    else if (onDone) onDone();
+  }
+  step();
+}
+
+function buildPOIs(onDone) {
+  runChunked(POIS, (poi) => {
+    const type = poi.type || 'city';
+    if (type === 'market') { buildMarket(poi.x, poi.z); scatterBuildings(poi, 2, 0); }
+    else if (type === 'pharmacy') { buildPharmacy(poi); scatterBuildings(poi, 1, 0); }
+    else if (type === 'forest') { scatterForest(poi); }
+    else if (type === 'desert') { scatterDesert(poi); }
+    else if (type === 'mall') { scatterBuildings(poi, 10 + Math.floor(Math.random() * 4), 0.75); }
+    else { scatterBuildings(poi, 3 + Math.floor(Math.random() * 3), 0.3); }
     const label = makeLabelSprite(poi.name, '#d8c98a', 30);
     label.position.set(poi.x, heightAt(poi.x, poi.z) + 9, poi.z);
     scene.add(label);
-  });
+  }, 1, onDone); // 1 POI por frame — cada POI já é bastante trabalho (prédio, mercado etc.)
 }
 
 // mercadinho abandonado, montado peça por peça (grade 4x3 "unidades" da Mini Market, escaladas 2.2x
@@ -668,18 +735,23 @@ function weightedPick(weighted) {
   return weighted[0][0];
 }
 
-function scatterDecor() {
-  for (let i = 0; i < 230; i++) {
+function scatterDecor(onDone) {
+  // mapa ~11.6x maior em área que antes — sem subir a quantidade a vegetação/pedras genéricas
+  // ficariam raras feito deserto solitário fora das zonas; número ainda é conservador pensando
+  // em performance (nada de física/animação nesses props, só malha estática). Espalhado em
+  // pedaços de 40 por frame (ver runChunked) pra não travar a conexão durante a montagem.
+  const indices = Array.from({ length: 520 }, (_, i) => i);
+  runChunked(indices, () => {
     const x = (Math.random() - .5) * MAP_SIZE * 2.1, z = (Math.random() - .5) * MAP_SIZE * 2.1;
-    if (Math.hypot(x, z) < 18) continue;
+    if (Math.hypot(x, z) < 18) return;
     let tooClose = false;
     for (const poi of POIS) if (Math.hypot(x - poi.x, z - poi.z) < poi.r * 0.55) { tooClose = true; break; }
-    if (tooClose) continue;
+    if (tooClose) return;
     const key = weightedPick(NATURE_WEIGHTED);
     const obj = cloneProp(key);
     obj.scale.multiplyScalar(0.85 + Math.random() * 0.4);
     placeAt(obj, x, z, Math.random() * Math.PI * 2);
-  }
+  }, 40, onDone);
 }
 
 // ---------- rede ----------
@@ -707,7 +779,11 @@ document.addEventListener('pointerlockchange', () => {
 
 socket.on('welcome', (w) => {
   myId = w.id; MAP_SIZE = w.mapSize; POIS = w.pois;
-  scatterDecor(); buildPOIs(); buildBridgeLandmark();
+  buildTerrain(); // o chão provisório era do tamanho antigo (220) — reconstrói no tamanho real (750) vindo do servidor
+  buildBridgeLandmark();
+  // decoração/POIs em pedaços (ver runChunked) — construir tudo de uma vez travava a aba por
+  // vários segundos logo na entrada e derrubava a conexão antes do jogador aparecer em tela
+  scatterDecor(() => buildPOIs());
 });
 socket.on('state', (s) => { prevState = latestState; latestState = s; window.__lastState = s; });
 
