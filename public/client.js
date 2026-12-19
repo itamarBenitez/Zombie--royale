@@ -25,15 +25,15 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.8;
+renderer.toneMappingExposure = 0.95;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x1b2420);
-scene.fog = new THREE.FogExp2(0x242e28, 0.0092);
+scene.background = new THREE.Color(0x4a5c54);
+scene.fog = new THREE.FogExp2(0x4a5c54, 0.0032);
 
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 500);
 
-const sunLight = new THREE.DirectionalLight(0xcdd9e0, 1.35);
+const sunLight = new THREE.DirectionalLight(0xe2e8de, 1.4);
 sunLight.position.set(-70, 110, -50);
 sunLight.castShadow = true;
 sunLight.shadow.mapSize.set(2048, 2048);
@@ -47,12 +47,12 @@ sunLight.shadow.bias = -0.0015;
 scene.add(sunLight);
 scene.add(sunLight.target);
 
-const ambient = new THREE.AmbientLight(0x6a7a6c, 0.9);
+const ambient = new THREE.AmbientLight(0x8a978c, 1.05);
 scene.add(ambient);
-const warm = new THREE.DirectionalLight(0xff8a5c, 0.28);
+const warm = new THREE.DirectionalLight(0xffb27a, 0.4);
 warm.position.set(80, 40, 60);
 scene.add(warm);
-const fill = new THREE.HemisphereLight(0x8fae95, 0x161310, 0.55);
+const fill = new THREE.HemisphereLight(0xb9cdbd, 0x2a2620, 0.8);
 scene.add(fill);
 const camLight = new THREE.PointLight(0xdfe8e0, 0.7, 14);
 camera.add(camLight);
@@ -69,7 +69,7 @@ try {
   skyUniforms.rayleigh.value = 0.28;
   skyUniforms.mieCoefficient.value = 0.0028;
   skyUniforms.mieDirectionalG.value = 0.82;
-  const sunPos = new THREE.Vector3(-0.5, 0.1, -0.35).normalize();
+  const sunPos = new THREE.Vector3(-0.55, 0.42, -0.35).normalize();
   skyUniforms.sunPosition.value.copy(sunPos);
 } catch (err) {
   console.warn('Sky procedural falhou, usando fundo sólido', err);
@@ -78,7 +78,7 @@ try {
 // pós-processamento: bloom sutil (janelas, olhos de zumbi, loot) + saída correta de cor
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.65, 0.18);
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.4, 0.65, 0.42);
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
@@ -565,15 +565,15 @@ function buildPOIs() {
       placeAt(building, poi.x + Math.cos(a) * r, poi.z + Math.sin(a) * r, Math.random() * Math.PI * 2);
       if (!useTower && Math.random() < 0.7) {
         // cerca + arvore ao redor de casas, pra ficar com cara de bairro abandonado
+        // (checado: cerca/árvore encostam certinho no chão, sem flutuar — testado com raycasting)
         placeAt(cloneProp('house-fence'), building.position.x + Math.cos(a) * 2.6, building.position.z + Math.sin(a) * 2.6, a + Math.PI / 2);
         if (Math.random() < 0.6) placeAt(cloneProp(Math.random() < 0.5 ? 'house-tree-small' : 'house-tree-large'), building.position.x - Math.cos(a) * 2.2, building.position.z - Math.sin(a) * 2.2, Math.random() * Math.PI * 2);
       }
-      if (Math.random() < 0.6) {
-        const bKey = Math.random() < 0.5 ? BARRICADE_DOOR_KEYS[Math.floor(Math.random() * BARRICADE_DOOR_KEYS.length)] : BARRICADE_WIN_KEYS[Math.floor(Math.random() * BARRICADE_WIN_KEYS.length)];
-        const barricade = cloneProp(bKey);
-        const off = 1.4;
-        placeAt(barricade, building.position.x + Math.cos(a) * off, building.position.z + Math.sin(a) * off, a);
-      }
+      // nota: as tábuas de barricada (barricade-window-*/barricade-doorway-*) são modeladas pra
+      // encaixar numa abertura de janela/porta a ~1-1.2m de altura (bbox delas começa acima de
+      // y=0), não no chão — sem a posição real da janela de cada casa, colocá-las soltas no chão
+      // só criava tábuas "flutuando" do nada do lado da casa. Removido até ter um jeito real de
+      // encaixar na parede (ou ancorar via um ponto nomeado no modelo da casa).
     }
     if (idx === GRAVEYARD_POI_INDEX) {
       for (let i = 0; i < 6; i++) {
