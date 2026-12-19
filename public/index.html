@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Zumbizin Online</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230b120d'/%3E%3Ccircle cx='16' cy='14' r='9' fill='%236a8f55'/%3E%3Ccircle cx='12.5' cy='12.5' r='2' fill='%231a1f16'/%3E%3Ccircle cx='19.5' cy='12.5' r='2' fill='%231a1f16'/%3E%3Cpath d='M10 19c2 2 10 2 12 0' stroke='%231a1f16' stroke-width='1.4' fill='none'/%3E%3C/svg%3E">
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -50,10 +51,20 @@
   #overlay p { color: #b9c7bd; margin: 0; }
 
   #help { position: absolute; right: 18px; bottom: 18px; font-size: .74em; color: #7c8c81; text-align: right; line-height: 1.5; }
+
+  #loading { position: fixed; inset: 0; z-index: 25; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 10px; background: #05070a; }
+  #loading .label { color: #9fb0a6; font-size: .9em; letter-spacing: .04em; }
+  #loading .bar { width: 260px; height: 10px; border-radius: 6px; background: #1c2420; border: 1px solid #3a4a3f; overflow: hidden; }
+  #loading .bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg,#7fd957,#4a9c33); transition: width .2s; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+
+<div id="loading">
+  <div class="label">Carregando o apocalipse…</div>
+  <div class="bar"><div class="bar-fill"></div></div>
+</div>
 
 <div id="join">
   <h1>ZUMBIZIN ONLINE</h1>

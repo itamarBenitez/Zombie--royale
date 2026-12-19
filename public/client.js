@@ -1,12 +1,19 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { SimplexNoise } from 'three/addons/math/SimplexNoise.js';
+import { Sky } from 'three/addons/objects/Sky.js';
 
 const ITEM_META = {
-  machado: { label: 'Machado', color: 0xb0402a },
-  taco: { label: 'Taco', color: 0xcaa23f },
-  faca: { label: 'Faca', color: 0xd7dde6 },
-  pistola: { label: 'Pistola', color: 0x5fb4ff },
-  kit: { label: 'Kit médico', color: 0x9fe06a },
-  'pistola-municao': { label: 'Munição', color: 0xd8c98a },
+  machado: { label: 'Machado', color: 0xb0402a, model: 'survival-kit/machado.glb', heldScale: 2.1 },
+  taco: { label: 'Taco', color: 0xcaa23f, model: 'survival-kit/taco.glb', heldScale: 3.4 },
+  faca: { label: 'Faca', color: 0xd7dde6, model: null, heldScale: 1 },
+  pistola: { label: 'Pistola', color: 0x5fb4ff, model: 'blaster-kit/pistola.glb', heldScale: 0.62 },
+  kit: { label: 'Kit médico', color: 0x9fe06a, model: null, heldScale: 1 },
+  'pistola-municao': { label: 'Munição', color: 0xd8c98a, model: null },
 };
 
 // ---------- cena three.js ----------
@@ -14,172 +21,380 @@ const canvas = document.getElementById('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.8;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x1b2a24);
-scene.fog = new THREE.FogExp2(0x1b2a24, 0.0075);
+scene.background = new THREE.Color(0x1b2420);
+scene.fog = new THREE.FogExp2(0x242e28, 0.0092);
 
-const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 400);
+const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 500);
 
-scene.add(new THREE.AmbientLight(0x6a7a6c, 1.7));
-const moon = new THREE.DirectionalLight(0xcdd9e0, 1.3);
-moon.position.set(-60, 90, -40);
-scene.add(moon);
-const warm = new THREE.DirectionalLight(0xff8a5c, .35);
+const sunLight = new THREE.DirectionalLight(0xcdd9e0, 1.35);
+sunLight.position.set(-70, 110, -50);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 10;
+sunLight.shadow.camera.far = 260;
+sunLight.shadow.camera.left = -110;
+sunLight.shadow.camera.right = 110;
+sunLight.shadow.camera.top = 110;
+sunLight.shadow.camera.bottom = -110;
+sunLight.shadow.bias = -0.0015;
+scene.add(sunLight);
+scene.add(sunLight.target);
+
+const ambient = new THREE.AmbientLight(0x6a7a6c, 0.9);
+scene.add(ambient);
+const warm = new THREE.DirectionalLight(0xff8a5c, 0.28);
 warm.position.set(80, 40, 60);
 scene.add(warm);
-const fill = new THREE.HemisphereLight(0x8fae95, 0x1a1510, .6);
+const fill = new THREE.HemisphereLight(0x8fae95, 0x161310, 0.55);
 scene.add(fill);
-const camLight = new THREE.PointLight(0xdfe8e0, .9, 16);
+const camLight = new THREE.PointLight(0xdfe8e0, 0.7, 14);
 camera.add(camLight);
 scene.add(camera);
 
+// céu procedural (atmosfera de apocalipse: luz baixa, névoa pesada)
+let sky, skyUniforms;
+try {
+  sky = new Sky();
+  sky.scale.setScalar(450000);
+  scene.add(sky);
+  skyUniforms = sky.material.uniforms;
+  skyUniforms.turbidity.value = 3.2;
+  skyUniforms.rayleigh.value = 0.28;
+  skyUniforms.mieCoefficient.value = 0.0028;
+  skyUniforms.mieDirectionalG.value = 0.82;
+  const sunPos = new THREE.Vector3(-0.5, 0.1, -0.35).normalize();
+  skyUniforms.sunPosition.value.copy(sunPos);
+} catch (err) {
+  console.warn('Sky procedural falhou, usando fundo sólido', err);
+}
+
+// pós-processamento: bloom sutil (janelas, olhos de zumbi, loot) + saída correta de cor
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.65, 0.18);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
 function resize() {
   renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize);
 resize();
 
-// terreno
+// ---------- terreno variado (heightmap por ruído simplex) ----------
 let MAP_SIZE = 220, POIS = [];
+const simplex = new SimplexNoise();
+
+function poiFlatten(x, z) {
+  // perto de um POI o terreno fica mais plano, pra prédios não ficarem tortos
+  let minFactor = 1;
+  for (const poi of POIS.length ? POIS : DEFAULT_POIS) {
+    const d = Math.hypot(x - poi.x, z - poi.z);
+    const r = poi.r * 1.15;
+    if (d < r) minFactor = Math.min(minFactor, d / r);
+  }
+  return Math.max(0.12, minFactor);
+}
+
+const DEFAULT_POIS = [
+  { name: 'Posto Avançado', x: 0, z: 0, r: 26 },
+  { name: 'Vila Abandonada', x: 120, z: 90, r: 34 },
+  { name: 'Hospital de Campanha', x: -140, z: 60, r: 30 },
+  { name: 'Galpão Industrial', x: -90, z: -130, r: 28 },
+  { name: 'Posto de Gasolina', x: 150, z: -110, r: 22 },
+  { name: 'Torre de Rádio', x: 20, z: 170, r: 20 },
+];
+
+function heightAt(x, z) {
+  const flatten = poiFlatten(x, z);
+  const base =
+    simplex.noise(x * 0.012, z * 0.012) * 3.2 +
+    simplex.noise(x * 0.03 + 50, z * 0.03 + 50) * 1.1 +
+    simplex.noise(x * 0.08 + 130, z * 0.08 + 130) * 0.35;
+  return base * flatten;
+}
+
+function buildTerrainGeometry(size, segments) {
+  const geo = new THREE.BufferGeometry();
+  const verts = [], uvs = [], indices = [], colors = [];
+  const half = size / 2;
+  const burnColor = new THREE.Color(0x241c16);
+  const scorchColor = new THREE.Color(0x3a3024);
+  const grassColor = new THREE.Color(0xffffff);
+  for (let j = 0; j <= segments; j++) {
+    for (let i = 0; i <= segments; i++) {
+      const x = (i / segments) * size - half;
+      const z = (j / segments) * size - half;
+      const y = heightAt(x, z);
+      verts.push(x, y, z);
+      uvs.push((i / segments) * (size / 7), (j / segments) * (size / 7));
+      // manchas de terra queimada/carbonizada espalhadas (vibe pós-apocalipse)
+      const burn = simplex.noise(x * 0.018 + 400, z * 0.018 + 400);
+      const scorch = simplex.noise(x * 0.05 - 200, z * 0.05 - 200);
+      const c = grassColor.clone();
+      if (burn > 0.45) c.lerp(burnColor, Math.min(1, (burn - 0.45) * 2.4));
+      else if (scorch > 0.5) c.lerp(scorchColor, Math.min(1, (scorch - 0.5) * 1.6));
+      colors.push(c.r, c.g, c.b);
+    }
+  }
+  const rowLen = segments + 1;
+  for (let j = 0; j < segments; j++) {
+    for (let i = 0; i < segments; i++) {
+      const a = j * rowLen + i, b = a + 1, c = a + rowLen, d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
 
 function groundTexture() {
   const cv = document.createElement('canvas'); cv.width = cv.height = 512;
   const ctx = cv.getContext('2d');
-  ctx.fillStyle = '#273823'; ctx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 9000; i++) {
+  ctx.fillStyle = '#2c3d26'; ctx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 11000; i++) {
     const x = Math.random() * 512, y = Math.random() * 512;
     const v = Math.random();
     ctx.fillStyle = v < .5 ? 'rgba(40,58,34,0.5)' : v < .8 ? 'rgba(60,70,42,0.4)' : 'rgba(80,66,46,0.35)';
     const s = 1.5 + Math.random() * 3.5;
     ctx.fillRect(x, y, s, s);
   }
-  // trilhas/manchas de terra batida
-  for (let i = 0; i < 10; i++) {
-    const cx = Math.random() * 512, cy = Math.random() * 512, r = 30 + Math.random() * 70;
+  for (let i = 0; i < 14; i++) {
+    const cx = Math.random() * 512, cy = Math.random() * 512, r = 30 + Math.random() * 80;
     const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
     grad.addColorStop(0, 'rgba(70,58,40,0.45)'); grad.addColorStop(1, 'rgba(70,58,40,0)');
     ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
   }
   const tex = new THREE.CanvasTexture(cv);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(140, 140);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
-const ground = new THREE.Mesh(
-  new THREE.PlaneGeometry(2000, 2000, 1, 1),
-  new THREE.MeshStandardMaterial({ map: groundTexture(), roughness: 1 })
-);
-ground.rotation.x = -Math.PI / 2;
-scene.add(ground);
+let groundMesh = null;
+function buildTerrain() {
+  const size = MAP_SIZE * 2 + 60;
+  const segments = 110;
+  const geo = buildTerrainGeometry(size, segments);
+  const mat = new THREE.MeshStandardMaterial({ map: groundTexture(), roughness: 1, vertexColors: true });
+  groundMesh = new THREE.Mesh(geo, mat);
+  groundMesh.receiveShadow = true;
+  scene.add(groundMesh);
+}
+buildTerrain();
 
-function deadTree() {
-  // árvore seca/morta — galhos finos sem folhas, clima pós-apocalíptico
+// ---------- carregamento de assets glTF reais (CC0 — ver public/assets/CREDITS.md) ----------
+const loader = new GLTFLoader();
+const loadingEl = document.getElementById('loading');
+let loadedCount = 0, totalToLoad = 0;
+
+function loadGLB(path) {
+  totalToLoad++;
+  return new Promise((resolve) => {
+    loader.load(path, (gltf) => {
+      loadedCount++;
+      updateLoadingUI();
+      resolve(gltf);
+    }, undefined, (err) => {
+      console.warn('Falha ao carregar', path, err);
+      loadedCount++;
+      updateLoadingUI();
+      resolve(null);
+    });
+  });
+}
+function updateLoadingUI() {
+  if (!loadingEl) return;
+  const pct = totalToLoad ? Math.round((loadedCount / totalToLoad) * 100) : 100;
+  loadingEl.querySelector('.bar-fill').style.width = pct + '%';
+  if (loadedCount >= totalToLoad) loadingEl.style.display = 'none';
+}
+
+// normaliza escala/pivô de um template (pés em y=0, altura alvo em metros)
+function normalizeTemplate(object3d, targetHeight) {
+  const box = new THREE.Box3().setFromObject(object3d);
+  const h = Math.max(0.001, box.max.y - box.min.y);
+  const scale = targetHeight / h;
+  object3d.scale.setScalar(scale);
+  const box2 = new THREE.Box3().setFromObject(object3d);
+  object3d.position.y -= box2.min.y;
+  object3d.updateMatrixWorld(true);
+}
+
+function enableShadows(object3d) {
+  object3d.traverse((n) => { if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; } });
+}
+
+const CHARACTER_FILES = {
+  survivor: 'graveyard-kit/survivor.glb',
+  zombie: 'graveyard-kit/zombie.glb',
+  zombieSkeleton: 'graveyard-kit/zombie-variant-skeleton.glb',
+  zombieVampire: 'graveyard-kit/zombie-variant-vampire.glb',
+};
+const PROP_FILES = {
+  machado: 'survival-kit/machado.glb',
+  taco: 'survival-kit/taco.glb',
+  pistola: 'blaster-kit/pistola.glb',
+  'building-sample-house-a': 'modular-buildings/building-sample-house-a.glb',
+  'building-sample-house-b': 'modular-buildings/building-sample-house-b.glb',
+  'building-sample-house-c': 'modular-buildings/building-sample-house-c.glb',
+  'building-sample-tower-a': 'modular-buildings/building-sample-tower-a.glb',
+  'building-sample-tower-b': 'modular-buildings/building-sample-tower-b.glb',
+  'building-sample-tower-c': 'modular-buildings/building-sample-tower-c.glb',
+  'building-sample-tower-d': 'modular-buildings/building-sample-tower-d.glb',
+  'barricade-doorway-a': 'building-kit/barricade-doorway-a.glb',
+  'barricade-doorway-b': 'building-kit/barricade-doorway-b.glb',
+  'barricade-doorway-c': 'building-kit/barricade-doorway-c.glb',
+  'barricade-window-a': 'building-kit/barricade-window-a.glb',
+  'barricade-window-b': 'building-kit/barricade-window-b.glb',
+  'barricade-window-c': 'building-kit/barricade-window-c.glb',
+  'crypt-a': 'graveyard-kit/crypt-a.glb', 'crypt-b': 'graveyard-kit/crypt-b.glb',
+  'crypt-small': 'graveyard-kit/crypt-small.glb', 'crypt-small-roof': 'graveyard-kit/crypt-small-roof.glb',
+  'crypt-door': 'graveyard-kit/crypt-door.glb',
+  coffin: 'graveyard-kit/coffin.glb', 'coffin-old': 'graveyard-kit/coffin-old.glb',
+  cross: 'graveyard-kit/cross.glb', 'cross-wood': 'graveyard-kit/cross-wood.glb', 'cross-column': 'graveyard-kit/cross-column.glb',
+  'brick-wall': 'graveyard-kit/brick-wall.glb', 'brick-wall-end': 'graveyard-kit/brick-wall-end.glb',
+  bench: 'graveyard-kit/bench.glb', 'bench-damaged': 'graveyard-kit/bench-damaged.glb',
+  candle: 'graveyard-kit/candle.glb', 'altar-stone': 'graveyard-kit/altar-stone.glb', 'border-pillar': 'graveyard-kit/border-pillar.glb',
+};
+const NATURE_WEIGHTED = [
+  ['tree_default_dark', 14], ['tree_fat_darkh', 8], ['tree_small_dark', 10], ['tree_thin_dark', 8],
+  ['tree_default', 6], ['tree_oak', 5], ['tree_cone', 4], ['tree_pineTallA', 4], ['tree_pineTallB', 4],
+  ['tree_pineRoundA', 3], ['tree_pineRoundB', 3], ['tree_small', 4], ['tree_thin', 4],
+  ['rock_largeA', 5], ['rock_largeB', 4], ['rock_largeC', 4], ['rock_largeD', 3],
+  ['rock_smallA', 6], ['rock_smallB', 6], ['rock_smallC', 5], ['rock_tallA', 3], ['rock_tallB', 3],
+  ['stump_old', 3], ['stump_round', 3], ['stump_square', 2],
+  ['fence_simple', 4], ['fence_simpleHigh', 2], ['fence_corner', 2], ['fence_bend', 2], ['fence_gate', 1],
+  ['mushroom_red', 2], ['mushroom_tan', 2],
+  ['grass', 8], ['grass_large', 5], ['grass_leafs', 5],
+  ['plant_bush', 5], ['plant_bushLarge', 3], ['plant_bushSmall', 4],
+  ['flower_redA', 2], ['flower_purpleA', 2], ['flower_yellowA', 2],
+  ['log', 3], ['log_large', 2], ['log_stack', 2],
+];
+for (const [key] of NATURE_WEIGHTED) PROP_FILES[key] = `nature/${key}.glb`;
+
+const characterTemplates = {};
+const propTemplates = {};
+
+async function preloadAssets() {
+  const charEntries = Object.entries(CHARACTER_FILES);
+  const propEntries = Object.entries(PROP_FILES);
+  await Promise.all([
+    ...charEntries.map(async ([key, path]) => {
+      const gltf = await loadGLB('/assets/' + path);
+      if (!gltf) return;
+      normalizeTemplate(gltf.scene, 1.78);
+      enableShadows(gltf.scene);
+      characterTemplates[key] = { scene: gltf.scene, animations: gltf.animations };
+    }),
+    ...propEntries.map(async ([key, path]) => {
+      const gltf = await loadGLB('/assets/' + path);
+      if (!gltf) return;
+      enableShadows(gltf.scene);
+      propTemplates[key] = gltf.scene;
+    }),
+  ]);
+}
+const assetsReady = preloadAssets();
+
+function cloneProp(key, fallbackScale = 1) {
+  const tpl = propTemplates[key];
+  if (!tpl) return new THREE.Group();
+  const inst = tpl.clone(true);
+  inst.scale.multiplyScalar(fallbackScale);
+  return inst;
+}
+
+// ---------- personagens: rig compartilhado Kenney (idle/walk/sprint/die/attack-melee/attack-kick/holding-shoot) ----------
+class CharacterInstance {
+  constructor(type) {
+    const tpl = characterTemplates[type] || characterTemplates.survivor;
+    this.root = tpl ? tpl.scene.clone(true) : new THREE.Group();
+    this.mixer = tpl ? new THREE.AnimationMixer(this.root) : null;
+    this.clips = {};
+    this.actions = {};
+    this.current = null;
+    this.oneShot = null;
+    if (tpl) for (const clip of tpl.animations) this.clips[clip.name] = clip;
+    this.armRight = this.root.getObjectByName('arm-right');
+    this.holdPoint = new THREE.Group();
+    this.holdPoint.position.set(-0.02, -0.22, 0.05);
+    this.holdPoint.rotation.set(-0.2, 0, 0);
+    if (this.armRight) this.armRight.add(this.holdPoint);
+    else this.root.add(this.holdPoint);
+    this.heldType = undefined;
+  }
+  action(name) {
+    if (!this.mixer || !this.clips[name]) return null;
+    if (!this.actions[name]) this.actions[name] = this.mixer.clipAction(this.clips[name]);
+    return this.actions[name];
+  }
+  play(name, { fade = 0.18 } = {}) {
+    if (this.current === name) return;
+    const next = this.action(name);
+    if (!next) return;
+    next.reset().setLoop(THREE.LoopRepeat).fadeIn(fade).play();
+    if (this.current) {
+      const prev = this.action(this.current);
+      if (prev) prev.fadeOut(fade);
+    }
+    this.current = name;
+  }
+  playOnce(name, { fade = 0.08, hold = true } = {}) {
+    const act = this.action(name);
+    if (!act) return;
+    act.reset();
+    act.setLoop(THREE.LoopOnce);
+    act.clampWhenFinished = hold;
+    act.fadeIn(fade).play();
+    this.oneShot = name;
+  }
+  update(dt) { if (this.mixer) this.mixer.update(dt); }
+  setHeldWeapon(type) {
+    if (this.heldType === type) return;
+    this.heldType = type;
+    while (this.holdPoint.children.length) this.holdPoint.remove(this.holdPoint.children[0]);
+    if (type && ITEM_META[type]?.model) {
+      const key = type; // machado/taco/pistola usam a própria chave como propKey
+      const mesh = cloneProp(key, ITEM_META[type].heldScale || 1);
+      this.holdPoint.add(mesh);
+    } else if (type === 'faca' || type === 'kit') {
+      this.holdPoint.add(simpleHeldFallback(type));
+    }
+  }
+}
+
+function simpleHeldFallback(type) {
+  // faca e kit médico não vieram de um pacote CC0 pronto — mantemos uma geometria simples discreta
   const g = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({ color: 0x3b2e22, roughness: 1 });
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(.14, .22, 2.6, 6), mat);
-  trunk.position.y = 1.3; g.add(trunk);
-  for (let i = 0; i < 5; i++) {
-    const branch = new THREE.Mesh(new THREE.CylinderGeometry(.03, .06, .9 + Math.random() * .6, 5), mat);
-    branch.position.set(0, 2.1 + Math.random() * .6, 0);
-    branch.rotation.z = (Math.random() - .5) * 1.6;
-    branch.rotation.y = Math.random() * Math.PI * 2;
-    branch.position.x += Math.sin(branch.rotation.z) * .4;
-    g.add(branch);
+  if (type === 'faca') {
+    const metal = new THREE.MeshStandardMaterial({ color: 0xc7cdd3, metalness: .75, roughness: .3 });
+    const wood = new THREE.MeshStandardMaterial({ color: 0x5a3f28, roughness: .8 });
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(.025, .025, .18, 6), wood); handle.position.y = .09; g.add(handle);
+    const blade = new THREE.Mesh(new THREE.ConeGeometry(.045, .32, 4), metal);
+    blade.rotation.x = Math.PI; blade.position.y = .34; blade.scale.set(1, 1, .35);
+    g.add(blade);
+  } else if (type === 'kit') {
+    const accent = new THREE.MeshStandardMaterial({ color: 0x9fe06a, emissive: 0x9fe06a, emissiveIntensity: .4 });
+    const box = new THREE.Mesh(new THREE.BoxGeometry(.26, .18, .16), new THREE.MeshStandardMaterial({ color: 0xe8e4da, roughness: .6 }));
+    box.position.y = .12; g.add(box);
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(.04, .13, .01), accent); crossV.position.set(0, .12, .085); g.add(crossV);
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(.13, .04, .01), accent); crossH.position.set(0, .12, .085); g.add(crossH);
   }
   return g;
-}
-function leafyTree() {
-  const g = new THREE.Group();
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3626, roughness: .9 });
-  const leafMat = new THREE.MeshStandardMaterial({ color: 0x344a2e, roughness: .95 });
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(.2, .26, 2.2, 6), trunkMat);
-  trunk.position.y = 1.1; g.add(trunk);
-  for (const [y, s] of [[2.5, 1.1], [3.15, .8], [3.65, .55]]) {
-    const leaf = new THREE.Mesh(new THREE.IcosahedronGeometry(s, 0), leafMat);
-    leaf.position.y = y; g.add(leaf);
-  }
-  return g;
-}
-
-function scatterDecor() {
-  const rockGeo = new THREE.IcosahedronGeometry(.6, 0);
-  const rockMat = new THREE.MeshStandardMaterial({ color: 0x3a3f3c, roughness: 1 });
-  const fenceMat = new THREE.MeshStandardMaterial({ color: 0x55504a, roughness: .9, metalness: .3 });
-  for (let i = 0; i < 260; i++) {
-    const x = (Math.random() - .5) * MAP_SIZE * 2.1, z = (Math.random() - .5) * MAP_SIZE * 2.1;
-    if (Math.hypot(x, z) < 18) continue;
-    const roll = Math.random();
-    let obj;
-    if (roll < .42) obj = deadTree();
-    else if (roll < .68) obj = leafyTree();
-    else if (roll < .85) { obj = new THREE.Mesh(rockGeo, rockMat); obj.scale.setScalar(.6 + Math.random()); obj.rotation.set(Math.random(), Math.random(), Math.random()); }
-    else { obj = new THREE.Mesh(new THREE.BoxGeometry(1.8, .9, .06), fenceMat); obj.position.y = .6; }
-    obj.position.x = x; obj.position.z = z;
-    if (roll >= .85) { const base = new THREE.Group(); base.add(obj); base.position.set(x, 0, z); obj.position.set(0, .6, 0); scene.add(base); continue; }
-    obj.rotation.y = Math.random() * Math.PI * 2;
-    if (roll < .68) obj.scale.setScalar(.7 + Math.random() * .8);
-    scene.add(obj);
-  }
-}
-
-const WALL_PALETTE = [0x4a4038, 0x3a342c, 0x514636, 0x443c33];
-function buildPOIs() {
-  const winMat = new THREE.MeshStandardMaterial({ color: 0xffb94a, emissive: 0xffb94a, emissiveIntensity: 1.1 });
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0x2c2420, roughness: 1 });
-  const rubbleMat = new THREE.MeshStandardMaterial({ color: 0x2e2a26, roughness: 1 });
-  for (const poi of POIS) {
-    const group = new THREE.Group();
-    const buildings = 3 + Math.floor(Math.random() * 3);
-    for (let i = 0; i < buildings; i++) {
-      const w = 4 + Math.random() * 5, h = 3 + Math.random() * 6, d = 4 + Math.random() * 5;
-      const wallMat = new THREE.MeshStandardMaterial({ color: WALL_PALETTE[Math.floor(Math.random() * WALL_PALETTE.length)], roughness: .95 });
-      const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
-      const a = Math.random() * Math.PI * 2, r = Math.random() * poi.r * .7;
-      b.position.set(Math.cos(a) * r, h / 2, Math.sin(a) * r);
-      b.rotation.y = Math.random() * Math.PI * 2;
-      group.add(b);
-      // telhado — a maioria sobrevive, alguns desabados (clima pós-apocalíptico)
-      if (Math.random() < .75) {
-        const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * .78, 1.3, 4), roofMat);
-        roof.rotation.y = Math.PI / 4;
-        roof.position.set(0, h / 2 + .6, 0);
-        b.add(roof);
-      } else {
-        for (let k = 0; k < 4; k++) {
-          const chunk = new THREE.Mesh(new THREE.BoxGeometry(.8 + Math.random(), .4, .8 + Math.random()), rubbleMat);
-          chunk.position.set((Math.random() - .5) * w, h / 2 + .2, (Math.random() - .5) * d);
-          chunk.rotation.set(Math.random(), Math.random(), Math.random());
-          b.add(chunk);
-        }
-      }
-      for (let f = 0; f < 2; f++) {
-        if (Math.random() < .65) {
-          const win = new THREE.Mesh(new THREE.PlaneGeometry(.8, 1), winMat);
-          win.position.set((f - .5) * w * .4, h * .15, d / 2 + .02);
-          b.add(win);
-        }
-      }
-    }
-    // destroços/entulho espalhado entre os prédios
-    for (let i = 0; i < 5; i++) {
-      const a = Math.random() * Math.PI * 2, r = Math.random() * poi.r * .8;
-      const chunk = new THREE.Mesh(new THREE.BoxGeometry(.5 + Math.random(), .3 + Math.random() * .4, .5 + Math.random()), rubbleMat);
-      chunk.position.set(Math.cos(a) * r, .2, Math.sin(a) * r);
-      chunk.rotation.y = Math.random() * Math.PI * 2;
-      group.add(chunk);
-    }
-    group.position.set(poi.x, 0, poi.z);
-    scene.add(group);
-
-    const label = makeLabelSprite(poi.name, '#d8c98a', 30);
-    label.position.set(poi.x, 9, poi.z);
-    scene.add(label);
-  }
 }
 
 function makeLabelSprite(text, color, fontSize = 26) {
@@ -197,7 +412,33 @@ function makeLabelSprite(text, color, fontSize = 26) {
   return spr;
 }
 
-// zona segura (parede + anel no chão)
+const ZOMBIE_VARIANTS = ['zombie', 'zombie', 'zombie', 'zombieSkeleton', 'zombieVampire'];
+function pickZombieVariant(id) {
+  // determinístico por id pra não trocar de visual a cada snapshot
+  let h = 0; for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return ZOMBIE_VARIANTS[h % ZOMBIE_VARIANTS.length];
+}
+
+function playerVisual(name, isSelf, id) {
+  const inst = new CharacterInstance('survivor');
+  inst.play('idle');
+  const g = inst.root;
+  g.userData.character = inst;
+  if (!isSelf) {
+    const tag = makeLabelSprite(name, '#eaf3ec', 20);
+    tag.position.y = 2.15; g.add(tag);
+  }
+  return g;
+}
+function zombieVisual(id) {
+  const inst = new CharacterInstance(pickZombieVariant(id));
+  inst.play('idle');
+  const g = inst.root;
+  g.userData.character = inst;
+  return g;
+}
+
+// ---------- zona segura (parede + anel no chão) ----------
 const zoneWall = new THREE.Mesh(
   new THREE.CylinderGeometry(1, 1, 60, 48, 1, true),
   new THREE.MeshBasicMaterial({ color: 0xe7786b, transparent: true, opacity: .16, side: THREE.DoubleSide, depthWrite: false })
@@ -213,151 +454,85 @@ function setZoneRadius(r) {
   zoneRing.scale.set(s, s, 1);
 }
 
-// ---------- personagens procedurais (low-poly) ----------
-function humanoid({ shirtColor, pantsColor, headColor, eyeColor, hunch = 0, torn = false, scruffy = false }) {
-  const g = new THREE.Group();
-  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: .85 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsColor, roughness: .9 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: headColor, roughness: .7 });
+// ---------- montagem do mapa (POIs com prédios reais + decoração) ----------
+function placeAt(obj, x, z, ry = 0) {
+  obj.position.set(x, heightAt(x, z), z);
+  obj.rotation.y = ry;
+  scene.add(obj);
+  return obj;
+}
 
-  // tronco: peito mais largo que o quadril, formado por dois segmentos pra parecer uma pessoa de verdade
-  const chest = new THREE.Mesh(new THREE.CapsuleGeometry(.3, .38, 4, 8), shirtMat);
-  chest.position.y = 1.26; chest.rotation.x = hunch;
-  g.add(chest);
-  const hip = new THREE.Mesh(new THREE.CapsuleGeometry(.24, .22, 4, 8), pantsMat);
-  hip.position.y = .92; hip.rotation.x = hunch * .6;
-  g.add(hip);
+const GRAVEYARD_POI_INDEX = 2; // "Hospital de Campanha" ganha um toque de cemitério/necrópole
+const HOUSE_KEYS = ['building-sample-house-a', 'building-sample-house-b', 'building-sample-house-c'];
+const TOWER_KEYS = ['building-sample-tower-a', 'building-sample-tower-b', 'building-sample-tower-c', 'building-sample-tower-d'];
+const BARRICADE_DOOR_KEYS = ['barricade-doorway-a', 'barricade-doorway-b', 'barricade-doorway-c'];
+const BARRICADE_WIN_KEYS = ['barricade-window-a', 'barricade-window-b', 'barricade-window-c'];
+const CRYPT_KEYS = ['crypt-a', 'crypt-b', 'crypt-small'];
 
-  if (torn) {
-    // rasgos escuros na roupa — zumbi maltratado
-    const tearMat = new THREE.MeshStandardMaterial({ color: 0x241c16, roughness: 1 });
-    for (let i = 0; i < 3; i++) {
-      const tear = new THREE.Mesh(new THREE.PlaneGeometry(.12 + Math.random() * .1, .18 + Math.random() * .12), tearMat);
-      tear.position.set((Math.random() - .5) * .4, 1.2 + (Math.random() - .5) * .3, .29);
-      tear.rotation.set(0, 0, (Math.random() - .5) * .6);
-      g.add(tear);
+function buildPOIs() {
+  POIS.forEach((poi, idx) => {
+    const count = 3 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < count; i++) {
+      const useTower = Math.random() < 0.3;
+      const key = useTower ? TOWER_KEYS[Math.floor(Math.random() * TOWER_KEYS.length)] : HOUSE_KEYS[Math.floor(Math.random() * HOUSE_KEYS.length)];
+      const a = Math.random() * Math.PI * 2, r = Math.random() * poi.r * 0.65;
+      const building = cloneProp(key);
+      placeAt(building, poi.x + Math.cos(a) * r, poi.z + Math.sin(a) * r, Math.random() * Math.PI * 2);
+      if (Math.random() < 0.6) {
+        const bKey = Math.random() < 0.5 ? BARRICADE_DOOR_KEYS[Math.floor(Math.random() * BARRICADE_DOOR_KEYS.length)] : BARRICADE_WIN_KEYS[Math.floor(Math.random() * BARRICADE_WIN_KEYS.length)];
+        const barricade = cloneProp(bKey);
+        const off = 1.4;
+        placeAt(barricade, building.position.x + Math.cos(a) * off, building.position.z + Math.sin(a) * off, a);
+      }
     }
-  }
-
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(.11, .13, .14, 8), skinMat);
-  neck.position.y = 1.5 + Math.sin(hunch) * .18;
-  g.add(neck);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(.24, 12, 10), skinMat);
-  head.scale.set(.92, 1, .98);
-  head.position.y = 1.68 + Math.sin(hunch) * .24;
-  g.add(head);
-  if (scruffy) {
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(.25, 10, 8, 0, Math.PI * 2, 0, Math.PI * .55), new THREE.MeshStandardMaterial({ color: 0x2a2420, roughness: 1 }));
-    hair.position.copy(head.position); hair.position.y += .04;
-    g.add(hair);
-  }
-  const eyeMat = new THREE.MeshStandardMaterial({ color: eyeColor, emissive: eyeColor, emissiveIntensity: 1.6 });
-  for (const side of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(.032, 6, 6), eyeMat);
-    eye.position.set(side * .095, head.position.y + .02, .2);
-    g.add(eye);
-  }
-
-  const armGeo = new THREE.CapsuleGeometry(.085, .46, 4, 6);
-  const legGeo = new THREE.CapsuleGeometry(.1, .5, 4, 6);
-  const bootMat = new THREE.MeshStandardMaterial({ color: 0x241f1a, roughness: .9 });
-  const limbs = {};
-  for (const [key, x, y, mat, geo] of [
-    ['armL', -.4, 1.18, shirtMat, armGeo], ['armR', .4, 1.18, shirtMat, armGeo],
-    ['legL', -.15, .42, pantsMat, legGeo], ['legR', .15, .42, pantsMat, legGeo],
-  ]) {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(x, y, 0);
-    if (key.startsWith('leg') && hunch > .2) m.rotation.x = -hunch * .3;
-    g.add(m); limbs[key] = m;
-    if (key.startsWith('leg')) {
-      const boot = new THREE.Mesh(new THREE.BoxGeometry(.14, .12, .22), bootMat);
-      boot.position.set(x, .13, .04); g.add(boot);
+    if (idx === GRAVEYARD_POI_INDEX) {
+      for (let i = 0; i < 6; i++) {
+        const a = Math.random() * Math.PI * 2, r = poi.r * (0.5 + Math.random() * 0.4);
+        const key = Math.random() < 0.5 ? 'coffin' : (Math.random() < 0.5 ? 'cross' : 'cross-wood');
+        placeAt(cloneProp(key), poi.x + Math.cos(a) * r, poi.z + Math.sin(a) * r, Math.random() * Math.PI * 2);
+      }
+      placeAt(cloneProp(CRYPT_KEYS[Math.floor(Math.random() * CRYPT_KEYS.length)]), poi.x + poi.r * 0.3, poi.z - poi.r * 0.3, Math.random() * Math.PI * 2);
+      placeAt(cloneProp('altar-stone'), poi.x, poi.z + poi.r * 0.15, 0);
     }
-  }
-  g.userData.limbs = limbs;
-  const holdPoint = new THREE.Group(); holdPoint.position.set(.46, 1.18, .18); g.add(holdPoint);
-  g.userData.holdPoint = holdPoint;
-  return g;
-}
-
-function weaponMesh(type) {
-  const meta = ITEM_META[type];
-  if (!meta) return null;
-  const g = new THREE.Group();
-  const metal = new THREE.MeshStandardMaterial({ color: 0xc7cdd3, metalness: .75, roughness: .3 });
-  const wood = new THREE.MeshStandardMaterial({ color: 0x5a3f28, roughness: .8 });
-  const accent = new THREE.MeshStandardMaterial({ color: meta.color, emissive: meta.color, emissiveIntensity: .4, roughness: .4 });
-
-  if (type === 'machado') {
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(.025, .03, .62, 6), wood); handle.position.y = .31; g.add(handle);
-    const head = new THREE.Mesh(new THREE.ConeGeometry(.16, .22, 4), metal);
-    head.rotation.z = Math.PI / 2; head.position.set(.05, .6, 0); head.scale.set(1, 1.4, .5);
-    g.add(head);
-  } else if (type === 'taco') {
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(.03, .045, .72, 8), wood); handle.position.y = .36; g.add(handle);
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(.045, 8, 8), accent); cap.position.y = .02; g.add(cap);
-  } else if (type === 'faca') {
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(.025, .025, .18, 6), wood); handle.position.y = .09; g.add(handle);
-    const blade = new THREE.Mesh(new THREE.ConeGeometry(.045, .32, 4), metal);
-    blade.rotation.x = Math.PI; blade.position.y = .34; blade.scale.set(1, 1, .35);
-    g.add(blade);
-  } else if (type === 'pistola') {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(.09, .14, .3), new THREE.MeshStandardMaterial({ color: 0x2a2d30, metalness: .6, roughness: .4 }));
-    body.position.set(0, .12, 0); g.add(body);
-    const grip = new THREE.Mesh(new THREE.BoxGeometry(.075, .18, .09), new THREE.MeshStandardMaterial({ color: 0x1d1f21, roughness: .7 }));
-    grip.position.set(0, -.02, -.08); grip.rotation.x = .3; g.add(grip);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, .1, 8), metal);
-    barrel.rotation.x = Math.PI / 2; barrel.position.set(0, .14, .22); g.add(barrel);
-  } else if (type === 'kit') {
-    const box = new THREE.Mesh(new THREE.BoxGeometry(.26, .18, .16), new THREE.MeshStandardMaterial({ color: 0xe8e4da, roughness: .6 }));
-    box.position.y = .12; g.add(box);
-    const crossV = new THREE.Mesh(new THREE.BoxGeometry(.04, .13, .01), accent); crossV.position.set(0, .12, .085); g.add(crossV);
-    const crossH = new THREE.Mesh(new THREE.BoxGeometry(.13, .04, .01), accent); crossH.position.set(0, .12, .085); g.add(crossH);
-  }
-  return g;
-}
-
-const playerMeshes = new Map();
-const zombieMeshes = new Map();
-const lootMeshes = new Map();
-
-const SKIN_TONES = [0xd8b48a, 0xc79a6b, 0xeec9a0, 0x8d6240];
-const SHIRT_COLORS = [0x3f5a46, 0x37424f, 0x5a4a35, 0x4a3f54, 0x5c3e3e];
-const PANTS_COLORS = [0x2c2f33, 0x3a3228, 0x33373d];
-function playerVisual(name, isSelf) {
-  const g = humanoid({
-    shirtColor: SHIRT_COLORS[Math.floor(Math.random() * SHIRT_COLORS.length)],
-    pantsColor: PANTS_COLORS[Math.floor(Math.random() * PANTS_COLORS.length)],
-    headColor: SKIN_TONES[Math.floor(Math.random() * SKIN_TONES.length)],
-    eyeColor: 0xffffff, hunch: 0, scruffy: Math.random() < .6,
+    const label = makeLabelSprite(poi.name, '#d8c98a', 30);
+    label.position.set(poi.x, heightAt(poi.x, poi.z) + 9, poi.z);
+    scene.add(label);
   });
-  if (!isSelf) {
-    const tag = makeLabelSprite(name, '#eaf3ec', 20);
-    tag.position.y = 2.15; g.add(tag);
-    const hpBg = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x1c2420, transparent: true, opacity: .7 }));
-    hpBg.scale.set(1, .12, 1); hpBg.position.y = 1.92; g.add(hpBg);
-  }
-  return g;
 }
-function zombieVisual() {
-  const tone = Math.random() < .5 ? 0x5c6b4a : 0x6b7a56;
-  return humanoid({
-    shirtColor: 0x3a3c2e, pantsColor: 0x2c2d24, headColor: tone,
-    eyeColor: 0xff3b2e, hunch: .4 + Math.random() * .2, torn: true,
-  });
+
+function weightedPick(weighted) {
+  const total = weighted.reduce((s, [, w]) => s + w, 0);
+  let r = Math.random() * total;
+  for (const [key, w] of weighted) { if ((r -= w) <= 0) return key; }
+  return weighted[0][0];
+}
+
+function scatterDecor() {
+  for (let i = 0; i < 230; i++) {
+    const x = (Math.random() - .5) * MAP_SIZE * 2.1, z = (Math.random() - .5) * MAP_SIZE * 2.1;
+    if (Math.hypot(x, z) < 18) continue;
+    let tooClose = false;
+    for (const poi of POIS) if (Math.hypot(x - poi.x, z - poi.z) < poi.r * 0.55) { tooClose = true; break; }
+    if (tooClose) continue;
+    const key = weightedPick(NATURE_WEIGHTED);
+    const obj = cloneProp(key);
+    obj.scale.multiplyScalar(0.85 + Math.random() * 0.4);
+    placeAt(obj, x, z, Math.random() * Math.PI * 2);
+  }
 }
 
 // ---------- rede ----------
 const socket = io();
 let myId = null;
 let latestState = null;
+let prevState = null;
 const joinEl = document.getElementById('join');
 const hud = document.getElementById('hud');
 const overlay = document.getElementById('overlay');
 
 const lockHint = document.getElementById('lock-hint');
-document.getElementById('enter').onclick = () => {
+document.getElementById('enter').onclick = async () => {
+  await assetsReady;
   const name = document.getElementById('name').value.trim() || 'Sobrevivente';
   socket.emit('join', name);
   joinEl.style.display = 'none';
@@ -373,7 +548,7 @@ socket.on('welcome', (w) => {
   myId = w.id; MAP_SIZE = w.mapSize; POIS = w.pois;
   scatterDecor(); buildPOIs();
 });
-socket.on('state', (s) => { latestState = s; window.__lastState = s; });
+socket.on('state', (s) => { prevState = latestState; latestState = s; window.__lastState = s; });
 
 // ---------- input ----------
 const input = { mx: 0, mz: 0, angle: 0, attack: false, use: -1 };
@@ -417,12 +592,10 @@ function readMoveAxes() {
     const dx = touchMove.x - touchMove.sx, dy = touchMove.y - touchMove.sy;
     if (Math.hypot(dx, dy) > 10) { mx = Math.max(-1, Math.min(1, dx / 50)); mz = Math.max(-1, Math.min(1, -dy / 50)); }
   }
-  // move relativo ao ângulo da câmera (yaw)
   const fx = Math.sin(yaw), fz = Math.cos(yaw), rx = Math.sin(yaw + Math.PI / 2), rz = Math.cos(yaw + Math.PI / 2);
   return { mx: fx * mz + rx * mx, mz: fz * mz + rz * mx };
 }
 
-let lastSent = 0;
 function sendInput() {
   const { mx, mz } = readMoveAxes();
   input.mx = mx; input.mz = mz; input.angle = yaw;
@@ -430,50 +603,52 @@ function sendInput() {
   if (input.use !== -1) input.use = -1;
 }
 
-let swingT = 0; // 0 = parado, conta regressiva durante a animação de golpe
 const crosshairEl = document.getElementById('crosshair');
 function swingWeapon() {
-  swingT = 1;
   crosshairEl?.classList.add('hit');
   setTimeout(() => crosshairEl?.classList.remove('hit'), 110);
-}
-function tickSwing(dt) {
-  if (swingT <= 0) return;
-  swingT = Math.max(0, swingT - dt * 4.2);
   const mesh = playerMeshes.get(myId);
-  if (!mesh) return;
-  const hold = mesh.userData.holdPoint;
-  const k = Math.sin((1 - swingT) * Math.PI); // 0 -> 1 -> 0, golpe de ida e volta
-  hold.rotation.x = -k * 1.5;
-  hold.rotation.z = k * .5;
+  const inst = mesh?.userData.character;
+  if (inst) {
+    const equipped = latestState?.players.find(p => p.id === myId)?.equippedItem;
+    const kind = equipped === 'pistola' ? 'holding-right-shoot' : 'attack-melee-right';
+    inst.playOnce(kind, { fade: 0.05 });
+  }
 }
 
 // ---------- loop ----------
+const playerMeshes = new Map();
+const zombieMeshes = new Map();
+const lootMeshes = new Map();
+const prevPos = new Map(); // id -> {x,z,t} pra estimar velocidade e escolher animação
+
 let camDist = 8.5, camHeight = 5.2;
 let lastT = performance.now();
 function animate() {
   requestAnimationFrame(animate);
   const now = performance.now(); const dt = Math.min(.1, (now - lastT) / 1000); lastT = now;
   sendInput();
-  tickSwing(dt);
   const s = latestState;
   if (s) {
     const me = s.players.find(p => p.id === myId);
-    syncGroup(playerMeshes, s.players, (p) => playerVisual(p.name, p.id === myId), (mesh, p) => {
-      mesh.position.set(p.x, 0, p.z);
+    syncGroup(playerMeshes, s.players, (p) => playerVisual(p.name, p.id === myId, p.id), (mesh, p) => {
+      const y = heightAt(p.x, p.z);
+      mesh.position.set(p.x, y, p.z);
       mesh.rotation.y = p.angle;
       mesh.visible = p.alive;
+      updateCharacterAnim(mesh, p, dt);
       updateHeldWeapon(mesh, p.equippedItem);
     });
-    syncGroup(zombieMeshes, s.zombies, () => zombieVisual(), (mesh, z) => {
-      mesh.position.set(z.x, 0, z.z);
+    syncGroup(zombieMeshes, s.zombies, (z) => zombieVisual(z.id), (mesh, z) => {
+      const y = heightAt(z.x, z.z);
+      mesh.position.set(z.x, y, z.z);
       const target = s.players.find(p => p.id === me?.id);
-      if (target) mesh.lookAt(target.x, 0, target.z);
+      if (target && z.state === 'chase') mesh.lookAt(target.x, y, target.z);
+      updateCharacterAnim(mesh, z, dt, true);
     });
-    syncGroup(lootMeshes, s.loot, (l) => lootVisual(l.type), (mesh, l) => { mesh.position.set(l.x, .55 + Math.sin(performance.now() * .003 + l.x) * .08, l.z); mesh.rotation.y += .02; });
+    syncGroup(lootMeshes, s.loot, (l) => lootVisual(l.type), (mesh, l) => { mesh.position.set(l.x, heightAt(l.x, l.z) + .55 + Math.sin(performance.now() * .003 + l.x) * .08, l.z); mesh.rotation.y += .02; });
     setZoneRadius(s.zoneRadius);
 
-    // pega automaticamente o loot mais próximo quando o jogador anda por cima dele
     if (me && me.alive) {
       for (const l of s.loot) {
         const d = Math.hypot(l.x - me.x, l.z - me.z);
@@ -486,13 +661,44 @@ function animate() {
 
     if (me) {
       const camX = me.x - Math.sin(yaw) * camDist, camZ = me.z - Math.cos(yaw) * camDist;
-      camera.position.lerp(new THREE.Vector3(camX, camHeight, camZ), .25);
-      camera.lookAt(me.x, 1.2, me.z);
+      const camY = heightAt(camX, camZ) + camHeight;
+      camera.position.lerp(new THREE.Vector3(camX, camY, camZ), .25);
+      camera.lookAt(me.x, heightAt(me.x, me.z) + 1.2, me.z);
+      sunLight.target.position.set(me.x, 0, me.z);
+      sunLight.position.set(me.x - 70, 110, me.z - 50);
     }
   }
-  renderer.render(scene, camera);
+
+  for (const mesh of playerMeshes.values()) mesh.userData.character?.update(dt);
+  for (const mesh of zombieMeshes.values()) mesh.userData.character?.update(dt);
+
+  composer.render();
 }
 animate();
+
+function updateCharacterAnim(mesh, entity, dt, isZombie = false) {
+  const inst = mesh.userData.character;
+  if (!inst) return;
+  const id = entity.id;
+  const prev = prevPos.get(id);
+  let speed = 0;
+  if (prev && prev.t) {
+    const ddt = Math.max(0.001, (performance.now() - prev.t) / 1000);
+    speed = Math.hypot(entity.x - prev.x, entity.z - prev.z) / ddt;
+  }
+  prevPos.set(id, { x: entity.x, z: entity.z, t: performance.now() });
+
+  if (!isZombie && entity.alive === false) { inst.playOnce('die', { hold: true }); return; }
+  if (inst.oneShot === 'die') return; // já morreu, fica congelado na pose
+
+  if (isZombie) {
+    if (speed > 3.1) inst.play('sprint');
+    else if (speed > 0.25) inst.play('walk');
+    else inst.play('idle');
+  } else {
+    if (speed > 0.25) inst.play('walk'); else inst.play('idle');
+  }
+}
 
 function syncGroup(map, list, create, update) {
   const seen = new Set();
@@ -502,41 +708,35 @@ function syncGroup(map, list, create, update) {
     if (!mesh) { mesh = create(item); scene.add(mesh); map.set(item.id, mesh); }
     update(mesh, item);
   }
-  for (const [id, mesh] of map) if (!seen.has(id)) { scene.remove(mesh); map.delete(id); }
+  for (const [id, mesh] of map) if (!seen.has(id)) { scene.remove(mesh); map.delete(id); prevPos.delete(id); }
 }
 
 function lootVisual(type) {
   const meta = ITEM_META[type] || { color: 0xffffff, label: type };
   const g = new THREE.Group();
 
-  // base: pedestal de luz embaixo do item, pra ficar visível de longe mesmo no escuro
   const beam = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, 1.6, 6, 1, true), new THREE.MeshBasicMaterial({ color: meta.color, transparent: true, opacity: .35, side: THREE.DoubleSide, depthWrite: false }));
   beam.position.y = .9; g.add(beam);
   const pad = new THREE.Mesh(new THREE.RingGeometry(.22, .3, 24), new THREE.MeshBasicMaterial({ color: meta.color, transparent: true, opacity: .7, side: THREE.DoubleSide }));
   pad.rotation.x = -Math.PI / 2; pad.position.y = .03; g.add(pad);
 
-  // ícone real da arma/item, flutuando e girando devagar
-  const icon = weaponMesh(type) || new THREE.Mesh(new THREE.OctahedronGeometry(.18, 0), new THREE.MeshStandardMaterial({ color: meta.color, emissive: meta.color, emissiveIntensity: .6 }));
-  icon.scale.setScalar(1.15);
-  icon.rotation.z = Math.PI / 2.4;
+  let icon;
+  if (meta.model && propTemplates[type]) { icon = cloneProp(type); icon.scale.multiplyScalar(1.4); }
+  else if (type === 'faca' || type === 'kit') { icon = simpleHeldFallback(type); icon.scale.multiplyScalar(1.4); }
+  else icon = new THREE.Mesh(new THREE.OctahedronGeometry(.18, 0), new THREE.MeshStandardMaterial({ color: meta.color, emissive: meta.color, emissiveIntensity: .6 }));
+  icon.position.y = .5;
   g.add(icon);
-  g.userData.icon = icon;
 
   const label = makeLabelSprite(meta.label, '#' + meta.color.toString(16).padStart(6, '0'), 13);
-  label.position.y = .55; label.scale.multiplyScalar(.75); g.add(label);
+  label.position.y = .95; label.scale.multiplyScalar(.75); g.add(label);
   return g;
 }
 
 function updateHeldWeapon(mesh, equipped) {
-  const hold = mesh.userData.holdPoint;
-  const want = equipped || null;
-  if (mesh.userData.heldType === want) return;
-  mesh.userData.heldType = want;
-  while (hold.children.length) hold.remove(hold.children[0]);
-  const wm = weaponMesh(want);
-  if (wm) hold.add(wm);
+  const inst = mesh.userData.character;
+  if (!inst) return;
+  inst.setHeldWeapon(equipped || null);
 }
-
 
 function updateHud(me, s) {
   document.getElementById('hp-fill').style.width = Math.max(0, me.hp) + '%';
@@ -548,7 +748,7 @@ function updateHud(me, s) {
   me.inventory.forEach((type, i) => {
     const meta = ITEM_META[type] || { label: type };
     const el = document.createElement('div');
-    el.className = 'slot' + (i === me.inventory.indexOf(me.equippedItem) && type === me.equippedItem ? '' : '');
+    el.className = 'slot';
     if (type === me.equippedItem) el.classList.add('active');
     el.textContent = `${i + 1}. ${meta.label}`;
     inv.appendChild(el);
