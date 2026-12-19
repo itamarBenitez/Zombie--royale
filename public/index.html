@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Zumbizin Online</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #05070a; font-family: 'Segoe UI', Arial, sans-serif; color: #e8ecef; }
+  #c { position: fixed; inset: 0; display: block; }
+
+  #join { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 18px; background: radial-gradient(ellipse at center, #1a2420 0%, #05070a 75%); z-index: 20; }
+  #join h1 { font-size: 2.4em; letter-spacing: .04em; color: #c7e8b8; text-shadow: 0 0 18px rgba(130,220,110,.35); margin: 0; }
+  #join p { color: #9fb0a6; margin: 0; max-width: 420px; text-align: center; }
+  #join input { font-size: 1.1em; padding: 10px 14px; border-radius: 8px; border: 1px solid #3a4a3f; background: #0e1510; color: #e8ecef; width: 260px; text-align: center; }
+  #join button { font-size: 1.15em; padding: 12px 28px; border-radius: 8px; border: none; background: linear-gradient(#5a8a4a, #3c6230); color: #fff; cursor: pointer; font-weight: 600; letter-spacing: .03em; }
+  #join button:hover { filter: brightness(1.12); }
+  #join .tip { font-size: .85em; color: #6c7d73; }
+
+  #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; display: none; }
+  #hp-wrap { position: absolute; left: 18px; bottom: 18px; width: 240px; }
+  #hp-bar { height: 20px; border-radius: 10px; background: #1c2420; border: 1px solid #3a4a3f; overflow: hidden; }
+  #hp-fill { height: 100%; width: 100%; background: linear-gradient(90deg,#7fd957,#4a9c33); transition: width .15s; }
+  #hp-label { font-size: .78em; color: #b9c7bd; margin-top: 3px; }
+
+  #inv { position: absolute; left: 18px; bottom: 54px; display: flex; gap: 6px; }
+  .slot { width: 52px; height: 52px; border-radius: 8px; background: rgba(15,20,17,.72); border: 1px solid #3a4a3f; display: flex; align-items: center; justify-content: center; font-size: .72em; text-align: center; color: #c9d4cc; line-height: 1.1; }
+  .slot.active { border-color: #9fe06a; box-shadow: 0 0 10px rgba(159,224,106,.55); }
+  .slot .k { position: absolute; margin-top: -42px; margin-left: -46px; font-size: .68em; color: #7c8c81; }
+
+  #zone { position: absolute; right: 18px; top: 18px; text-align: right; }
+  #zone .r { font-size: 1.6em; font-weight: 700; color: #e7786b; text-shadow: 0 0 12px rgba(231,120,107,.5); }
+  #zone .s { font-size: .78em; color: #9fb0a6; }
+
+  #alive { position: absolute; left: 18px; top: 18px; font-size: 1.1em; color: #d7dfd9; background: rgba(10,14,11,.55); padding: 6px 12px; border-radius: 8px; }
+
+  #crosshair { position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; border: 2px solid rgba(255,255,255,.75); }
+
+  #ammo { position: absolute; left: 280px; bottom: 18px; font-size: .95em; color: #d8c98a; background: rgba(10,14,11,.55); padding: 6px 12px; border-radius: 8px; display: none; }
+
+  #overlay { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; flex-direction: column; gap: 12px; background: rgba(5,7,8,.78); z-index: 15; text-align: center; }
+  #overlay h2 { font-size: 2.2em; margin: 0; }
+  #overlay.dead h2 { color: #e7786b; }
+  #overlay.win h2 { color: #9fe06a; }
+  #overlay p { color: #b9c7bd; margin: 0; }
+
+  #help { position: absolute; right: 18px; bottom: 18px; font-size: .74em; color: #7c8c81; text-align: right; line-height: 1.5; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="join">
+  <h1>ZUMBIZIN ONLINE</h1>
+  <p>Mapa aberto, zumbis, loot e outros sobreviventes. Una-se a quem encontrar ou tire deles o que coletaram — só um sai vivo quando a zona fechar de vez.</p>
+  <input id="name" maxlength="18" placeholder="Seu nome de sobrevivente" autocomplete="off">
+  <button id="enter">Entrar na ilha</button>
+  <div class="tip">WASD move · mouse mira · clique ataca · 1-5 troca item · E usa</div>
+</div>
+
+<div id="hud">
+  <div id="alive">— vivos</div>
+  <div id="zone"><div class="r">—</div><div class="s">raio da zona</div></div>
+  <div id="hp-wrap"><div id="hp-bar"><div id="hp-fill"></div></div><div id="hp-label">100 / 100</div></div>
+  <div id="inv"></div>
+  <div id="ammo"></div>
+  <div id="crosshair"></div>
+  <div id="help">WASD move · mouse mira · clique ataca · 1-5 troca · E usa</div>
+</div>
+
+<div id="overlay">
+  <h2 id="overlay-title"></h2>
+  <p id="overlay-sub"></p>
+</div>
+
+<script type="importmap">{"imports":{"three":"/vendor/three.module.js","three/addons/":"/vendor/addons/"}}</script>
+<script src="/socket.io/socket.io.js"></script>
+<script type="module" src="/client.js"></script>
+</body>
+</html>
