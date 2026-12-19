@@ -381,6 +381,7 @@ class CharacterInstance {
     this.clips = {};
     this.actions = {};
     this.current = null;
+    this.mode = null;
     this.oneShot = null;
     if (tpl) for (const clip of tpl.animations) this.clips[clip.name] = clip;
     this.armRight = this.root.getObjectByName('mixamorigRightHand') || this.root.getObjectByName('arm-right');
@@ -402,26 +403,50 @@ class CharacterInstance {
     if (!this.actions[clipName]) this.actions[clipName] = this.mixer.clipAction(this.clips[clipName]);
     return this.actions[clipName];
   }
+  // ativa um clipe e desliga (fadeOut) QUALQUER outra ação em execução — sem isso, uma ação
+  // de "golpe" (one-shot) que termina congelada (clampWhenFinished) fica pra sempre com peso 1
+  // ao mesmo tempo que o idle/walk também está com peso 1, e as duas brigam pelos mesmos ossos
+  // (resultado: personagem travado numa pose estranha/"borrada", sem andar nem atacar direito).
+  _activate(clipName, { fade, loop, clamp }) {
+    if (!this.mixer || !this.clips[clipName]) return null;
+    if (!this.actions[clipName]) this.actions[clipName] = this.mixer.clipAction(this.clips[clipName]);
+    const next = this.actions[clipName];
+    for (const [key, act] of Object.entries(this.actions)) {
+      if (key !== clipName && act.isRunning()) act.fadeOut(fade);
+    }
+    next.reset();
+    next.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+    next.clampWhenFinished = !loop && !!clamp;
+    next.enabled = true;
+    next.fadeIn(fade).play();
+    return next;
+  }
   play(name, { fade = 0.18 } = {}) {
     const resolved = this.resolveClip(name);
-    if (this.current === resolved) return;
-    const next = this.action(name);
-    if (!next) return;
-    next.reset().setLoop(THREE.LoopRepeat).fadeIn(fade).play();
-    if (this.current) {
-      const prevAct = this.actions[this.current];
-      if (prevAct) prevAct.fadeOut(fade);
-    }
+    if (this.current === resolved && this.mode === 'loop') return;
+    if (!this._activate(resolved, { fade, loop: true })) return;
     this.current = resolved;
+    this.mode = 'loop';
+    this.oneShot = null;
   }
-  playOnce(name, { fade = 0.08, hold = true } = {}) {
-    const act = this.action(name);
+  playOnce(name, { fade = 0.08, hold = false } = {}) {
+    const resolved = this.resolveClip(name);
+    const act = this._activate(resolved, { fade, loop: false, clamp: hold });
     if (!act) return;
-    act.reset();
-    act.setLoop(THREE.LoopOnce);
-    act.clampWhenFinished = hold;
-    act.fadeIn(fade).play();
     this.oneShot = name;
+    this.current = resolved;
+    this.mode = 'oneshot';
+    const mixer = this.mixer;
+    const onFinished = (e) => {
+      if (e.action !== act) return;
+      mixer.removeEventListener('finished', onFinished);
+      if (!hold) {
+        // libera o estado "oneshot" assim que o golpe termina, pra o próximo play('idle'/'walk')
+        // ser aplicado de verdade (senão ele acha que já está no estado certo e não faz nada)
+        this.mode = 'loop-stale';
+      }
+    };
+    mixer.addEventListener('finished', onFinished);
   }
   update(dt) { if (this.mixer) this.mixer.update(dt); }
   setHeldWeapon(type) {
