@@ -525,11 +525,16 @@ function zombieVisual(id) {
 }
 
 // ---------- zona segura (parede + anel no chão) ----------
+// opacidade baixa (.16) parecia inofensiva isolada, mas um cilindro de 48 lados visto quase de
+// raspão (câmera perto da borda da zona, olhando quase tangente à parede) atravessa dezenas de
+// faces semitransparentes empilhadas na mesma direção do olhar — cada uma soma mais opacidade, e
+// o resultado empilhado cobria a tela inteira de rosa sólido. Menos lados + mais baixo + uma só
+// face (de fora pra dentro) evita esse empilhamento.
 const zoneWall = new THREE.Mesh(
-  new THREE.CylinderGeometry(1, 1, 60, 48, 1, true),
-  new THREE.MeshBasicMaterial({ color: 0xe7786b, transparent: true, opacity: .16, side: THREE.DoubleSide, depthWrite: false })
+  new THREE.CylinderGeometry(1, 1, 22, 20, 1, true),
+  new THREE.MeshBasicMaterial({ color: 0xe7786b, transparent: true, opacity: .22, side: THREE.BackSide, depthWrite: false })
 );
-zoneWall.position.y = 30;
+zoneWall.position.y = 11;
 scene.add(zoneWall);
 const zoneRing = new THREE.Mesh(new THREE.RingGeometry(1, 1.4, 64), new THREE.MeshBasicMaterial({ color: 0xe7786b, transparent: true, opacity: .55, side: THREE.DoubleSide }));
 zoneRing.rotation.x = -Math.PI / 2; zoneRing.position.y = .05;
@@ -554,6 +559,13 @@ const BARRICADE_DOOR_KEYS = ['barricade-doorway-a', 'barricade-doorway-b', 'barr
 const BARRICADE_WIN_KEYS = ['barricade-window-a', 'barricade-window-b', 'barricade-window-c'];
 const CRYPT_KEYS = ['crypt-a', 'crypt-b', 'crypt-small'];
 
+// os kits "urban-houses" e "modular-buildings" vêm modelados numa grade bem menor que 1
+// personagem (casa crua com ~0,74-1,14m de altura, torre crua com ~1,9-3,8m) — sem esse fator
+// as casas ficavam literalmente menores que o jogador, tipo casa de boneca. Medido com trimesh
+// nos .glb reais e comparado com a altura do personagem (1,78m).
+const HOUSE_SCALE = 3.2;  // casa crua * 3.2 => ~2,4 a 3,6m de altura (térreo de verdade)
+const TOWER_SCALE = 4.0;  // torre/prédio comercial crua * 4.0 => ~3,6 a 15m (prédio de verdade)
+
 function buildPOIs() {
   POIS.forEach((poi, idx) => {
     const count = 3 + Math.floor(Math.random() * 3);
@@ -561,13 +573,14 @@ function buildPOIs() {
       const useTower = Math.random() < 0.3;
       const key = useTower ? TOWER_KEYS[Math.floor(Math.random() * TOWER_KEYS.length)] : HOUSE_KEYS[Math.floor(Math.random() * HOUSE_KEYS.length)];
       const a = Math.random() * Math.PI * 2, r = Math.random() * poi.r * 0.65;
-      const building = cloneProp(key);
+      const building = cloneProp(key, useTower ? TOWER_SCALE : HOUSE_SCALE);
       placeAt(building, poi.x + Math.cos(a) * r, poi.z + Math.sin(a) * r, Math.random() * Math.PI * 2);
       if (!useTower && Math.random() < 0.7) {
         // cerca + arvore ao redor de casas, pra ficar com cara de bairro abandonado
         // (checado: cerca/árvore encostam certinho no chão, sem flutuar — testado com raycasting)
-        placeAt(cloneProp('house-fence'), building.position.x + Math.cos(a) * 2.6, building.position.z + Math.sin(a) * 2.6, a + Math.PI / 2);
-        if (Math.random() < 0.6) placeAt(cloneProp(Math.random() < 0.5 ? 'house-tree-small' : 'house-tree-large'), building.position.x - Math.cos(a) * 2.2, building.position.z - Math.sin(a) * 2.2, Math.random() * Math.PI * 2);
+        // offsets maiores que antes pra não ficar dentro da casa agora que ela é 3.2x maior
+        placeAt(cloneProp('house-fence'), building.position.x + Math.cos(a) * 4.6, building.position.z + Math.sin(a) * 4.6, a + Math.PI / 2);
+        if (Math.random() < 0.6) placeAt(cloneProp(Math.random() < 0.5 ? 'house-tree-small' : 'house-tree-large'), building.position.x - Math.cos(a) * 4.0, building.position.z - Math.sin(a) * 4.0, Math.random() * Math.PI * 2);
       }
       // nota: as tábuas de barricada (barricade-window-*/barricade-doorway-*) são modeladas pra
       // encaixar numa abertura de janela/porta a ~1-1.2m de altura (bbox delas começa acima de
