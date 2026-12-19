@@ -16,18 +16,23 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0c1310);
-scene.fog = new THREE.FogExp2(0x0c1310, 0.012);
+scene.background = new THREE.Color(0x1b2a24);
+scene.fog = new THREE.FogExp2(0x1b2a24, 0.0075);
 
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 400);
 
-scene.add(new THREE.AmbientLight(0x3c4a3f, 1.1));
-const moon = new THREE.DirectionalLight(0x9fb8c9, 1.0);
+scene.add(new THREE.AmbientLight(0x6a7a6c, 1.7));
+const moon = new THREE.DirectionalLight(0xcdd9e0, 1.3);
 moon.position.set(-60, 90, -40);
 scene.add(moon);
-const warm = new THREE.DirectionalLight(0xff8a5c, .25);
+const warm = new THREE.DirectionalLight(0xff8a5c, .35);
 warm.position.set(80, 40, 60);
 scene.add(warm);
+const fill = new THREE.HemisphereLight(0x8fae95, 0x1a1510, .6);
+scene.add(fill);
+const camLight = new THREE.PointLight(0xdfe8e0, .9, 16);
+camera.add(camLight);
+scene.add(camera);
 
 function resize() {
   renderer.setSize(innerWidth, innerHeight);
@@ -197,6 +202,7 @@ const joinEl = document.getElementById('join');
 const hud = document.getElementById('hud');
 const overlay = document.getElementById('overlay');
 
+const lockHint = document.getElementById('lock-hint');
 document.getElementById('enter').onclick = () => {
   const name = document.getElementById('name').value.trim() || 'Sobrevivente';
   socket.emit('join', name);
@@ -204,6 +210,10 @@ document.getElementById('enter').onclick = () => {
   hud.style.display = 'block';
   renderer.domElement.requestPointerLock?.();
 };
+document.addEventListener('pointerlockchange', () => {
+  const locked = document.pointerLockElement === renderer.domElement;
+  if (lockHint) lockHint.style.display = (hud.style.display === 'block' && !locked) ? 'flex' : 'none';
+});
 
 socket.on('welcome', (w) => {
   myId = w.id; MAP_SIZE = w.mapSize; POIS = w.pois;
@@ -220,11 +230,11 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyE') input.use = 9999; // usa o item equipado selecionado (kit médico se for o caso)
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
-addEventListener('mousedown', (e) => { if (e.button === 0) input.attack = true; });
+addEventListener('mousedown', (e) => { if (e.button === 0) { input.attack = true; swingWeapon(); } });
 addEventListener('mouseup', (e) => { if (e.button === 0) input.attack = false; });
 let yaw = 0;
 addEventListener('mousemove', (e) => {
-  if (document.pointerLockElement === renderer.domElement) yaw -= e.movementX * .0028;
+  if (document.pointerLockElement === renderer.domElement) yaw -= e.movementX * .0062;
 });
 renderer.domElement.addEventListener('click', () => { if (hud.style.display === 'block') renderer.domElement.requestPointerLock?.(); });
 
@@ -233,7 +243,7 @@ let touchMove = null;
 addEventListener('touchstart', (e) => {
   const t = e.changedTouches[0];
   if (t.clientX < innerWidth * .5) touchMove = { id: t.identifier, sx: t.clientX, sy: t.clientY, x: t.clientX, y: t.clientY };
-  else input.attack = true;
+  else { input.attack = true; swingWeapon(); }
 }, { passive: true });
 addEventListener('touchmove', (e) => {
   for (const t of e.changedTouches) if (touchMove && t.identifier === touchMove.id) { touchMove.x = t.clientX; touchMove.y = t.clientY; }
@@ -266,11 +276,32 @@ function sendInput() {
   if (input.use !== -1) input.use = -1;
 }
 
+let swingT = 0; // 0 = parado, conta regressiva durante a animação de golpe
+const crosshairEl = document.getElementById('crosshair');
+function swingWeapon() {
+  swingT = 1;
+  crosshairEl?.classList.add('hit');
+  setTimeout(() => crosshairEl?.classList.remove('hit'), 110);
+}
+function tickSwing(dt) {
+  if (swingT <= 0) return;
+  swingT = Math.max(0, swingT - dt * 4.2);
+  const mesh = playerMeshes.get(myId);
+  if (!mesh) return;
+  const hold = mesh.userData.holdPoint;
+  const k = Math.sin((1 - swingT) * Math.PI); // 0 -> 1 -> 0, golpe de ida e volta
+  hold.rotation.x = -k * 1.5;
+  hold.rotation.z = k * .5;
+}
+
 // ---------- loop ----------
 let camDist = 8.5, camHeight = 5.2;
+let lastT = performance.now();
 function animate() {
   requestAnimationFrame(animate);
+  const now = performance.now(); const dt = Math.min(.1, (now - lastT) / 1000); lastT = now;
   sendInput();
+  tickSwing(dt);
   const s = latestState;
   if (s) {
     const me = s.players.find(p => p.id === myId);
@@ -339,6 +370,7 @@ function updateHeldWeapon(mesh, equipped) {
   const wm = weaponMesh(want);
   if (wm) hold.add(wm);
 }
+
 
 function updateHud(me, s) {
   document.getElementById('hp-fill').style.width = Math.max(0, me.hp) + '%';
