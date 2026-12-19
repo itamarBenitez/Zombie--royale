@@ -6,6 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SimplexNoise } from 'three/addons/math/SimplexNoise.js';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 
 const ITEM_META = {
   machado: { label: 'Machado', color: 0xb0402a, model: 'survival-kit/machado.glb', heldScale: 2.1 },
@@ -235,22 +236,36 @@ function normalizeTemplate(object3d, targetHeight) {
 }
 
 function enableShadows(object3d) {
-  object3d.traverse((n) => { if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; } });
+  object3d.traverse((n) => {
+    if (n.isMesh) {
+      n.castShadow = true; n.receiveShadow = true;
+      n.frustumCulled = false; // malha animada (skinned) com bounding desatualizado nao deve ser cortada por frustum
+    }
+  });
+}
+
+// os clipes Mixamo trazem translação no quadril (root motion); como a posição do personagem
+// já é ditada pelo servidor (World.js), zeramos X/Z do quadril pra não "escorregar" duplicado,
+// mantendo só o leve balanço vertical (Y) da animação.
+function stripRootMotion(clip) {
+  for (const track of clip.tracks) {
+    if (/Hips\.position$/i.test(track.name)) {
+      const v = track.values;
+      const x0 = v[0], z0 = v[2];
+      for (let i = 0; i < v.length; i += 3) { v[i] = x0; v[i + 2] = z0; }
+    }
+  }
+  return clip;
 }
 
 const CHARACTER_FILES = {
-  survivor: 'graveyard-kit/survivor.glb',
-  zombie: 'graveyard-kit/zombie.glb',
-  zombieSkeleton: 'graveyard-kit/zombie-variant-skeleton.glb',
-  zombieVampire: 'graveyard-kit/zombie-variant-vampire.glb',
+  survivor: 'characters/survivor.glb',
+  zombie: 'characters/zombie.glb',
 };
 const PROP_FILES = {
   machado: 'survival-kit/machado.glb',
   taco: 'survival-kit/taco.glb',
   pistola: 'blaster-kit/pistola.glb',
-  'building-sample-house-a': 'modular-buildings/building-sample-house-a.glb',
-  'building-sample-house-b': 'modular-buildings/building-sample-house-b.glb',
-  'building-sample-house-c': 'modular-buildings/building-sample-house-c.glb',
   'building-sample-tower-a': 'modular-buildings/building-sample-tower-a.glb',
   'building-sample-tower-b': 'modular-buildings/building-sample-tower-b.glb',
   'building-sample-tower-c': 'modular-buildings/building-sample-tower-c.glb',
@@ -269,7 +284,35 @@ const PROP_FILES = {
   'brick-wall': 'graveyard-kit/brick-wall.glb', 'brick-wall-end': 'graveyard-kit/brick-wall-end.glb',
   bench: 'graveyard-kit/bench.glb', 'bench-damaged': 'graveyard-kit/bench-damaged.glb',
   candle: 'graveyard-kit/candle.glb', 'altar-stone': 'graveyard-kit/altar-stone.glb', 'border-pillar': 'graveyard-kit/border-pillar.glb',
+  // casas e prédios (City Kit Urban / Commercial — CC0 Kenney)
+  'house-01': 'urban-houses/house_type01.glb', 'house-02': 'urban-houses/house_type02.glb',
+  'house-03': 'urban-houses/house_type03.glb', 'house-04': 'urban-houses/house_type04.glb',
+  'house-05': 'urban-houses/house_type05.glb', 'house-06': 'urban-houses/house_type06.glb',
+  'house-07': 'urban-houses/house_type07.glb', 'house-08': 'urban-houses/house_type08.glb',
+  'house-10': 'urban-houses/house_type10.glb', 'house-12': 'urban-houses/house_type12.glb',
+  'house-14': 'urban-houses/house_type14.glb', 'house-16': 'urban-houses/house_type16.glb',
+  'house-18': 'urban-houses/house_type18.glb',
+  'house-fence': 'urban-houses/fence_medium.glb', 'house-fence-open': 'urban-houses/fence_open.glb',
+  'house-tree-small': 'urban-houses/tree_small.glb', 'house-tree-large': 'urban-houses/tree_large.glb',
+  'commercial-a': 'commercial/building-a.glb', 'commercial-b': 'commercial/building-b.glb',
+  'commercial-c': 'commercial/building-c.glb', 'commercial-awning': 'commercial/detail-awning.glb',
+  'commercial-overhang': 'commercial/detail-overhang-wide.glb', 'commercial-parasol': 'commercial/detail-parasol.glb',
+  // ponte (City Kit Roads — CC0 Kenney)
+  'bridge-deck': 'roads/road-bridge.glb', 'bridge-pillar': 'roads/bridge-pillar.glb', 'bridge-pillar-wide': 'roads/bridge-pillar-wide.glb',
+  // mercadinho abandonado, interior saqueável (Mini Market — CC0 Kenney)
+  'mkt-wall': 'mini-market/wall.glb', 'mkt-wall-window': 'mini-market/wall-window.glb',
+  'mkt-wall-door': 'mini-market/wall-door-rotate.glb', 'mkt-wall-corner': 'mini-market/wall-corner.glb',
+  'mkt-floor': 'mini-market/floor.glb', 'mkt-column': 'mini-market/column.glb',
+  'mkt-shelf-boxes': 'mini-market/shelf-boxes.glb', 'mkt-shelf-bags': 'mini-market/shelf-bags.glb',
+  'mkt-shelf-end': 'mini-market/shelf-end.glb', 'mkt-freezer': 'mini-market/freezer.glb',
+  'mkt-freezer-stand': 'mini-market/freezers-standing.glb', 'mkt-cash-register': 'mini-market/cash-register.glb',
+  'mkt-cart': 'mini-market/shopping-cart.glb', 'mkt-basket': 'mini-market/shopping-basket.glb',
+  'mkt-display-bread': 'mini-market/display-bread.glb', 'mkt-display-fruit': 'mini-market/display-fruit.glb',
+  'mkt-bottle-return': 'mini-market/bottle-return.glb', 'mkt-fence': 'mini-market/fence.glb',
+  'mkt-employee': 'mini-market/character-employee.glb',
 };
+const HOUSE_KEYS = ['house-01', 'house-02', 'house-03', 'house-04', 'house-05', 'house-06', 'house-07', 'house-08', 'house-10', 'house-12', 'house-14', 'house-16', 'house-18'];
+const TOWER_KEYS = ['building-sample-tower-a', 'building-sample-tower-b', 'building-sample-tower-c', 'building-sample-tower-d', 'commercial-a', 'commercial-b', 'commercial-c'];
 const NATURE_WEIGHTED = [
   ['tree_default_dark', 14], ['tree_fat_darkh', 8], ['tree_small_dark', 10], ['tree_thin_dark', 8],
   ['tree_default', 6], ['tree_oak', 5], ['tree_cone', 4], ['tree_pineTallA', 4], ['tree_pineTallB', 4],
@@ -298,6 +341,7 @@ async function preloadAssets() {
       if (!gltf) return;
       normalizeTemplate(gltf.scene, 1.78);
       enableShadows(gltf.scene);
+      for (const clip of gltf.animations) stripRootMotion(clip);
       characterTemplates[key] = { scene: gltf.scene, animations: gltf.animations };
     }),
     ...propEntries.map(async ([key, path]) => {
@@ -318,40 +362,57 @@ function cloneProp(key, fallbackScale = 1) {
   return inst;
 }
 
-// ---------- personagens: rig compartilhado Kenney (idle/walk/sprint/die/attack-melee/attack-kick/holding-shoot) ----------
+// ---------- personagens: rig Mixamo (sobrevivente/zumbi reais, enviados pelo usuário) ----------
+// os bundles trazem dezenas de clipes com nomes próprios do Mixamo; mapeamos os estados lógicos
+// do jogo (idle/walk/sprint/die/attack/shoot) pros clipes mais próximos disponíveis.
+const ZOMBIE_CLIP_MAP = { idle: 'zombie-idle', walk: 'zombie-walk', sprint: 'zombie-run', die: 'zombie-death', 'attack-melee-right': 'zombie-attack' };
+const SURVIVOR_CLIP_MAP_GUN = { idle: 'pistol-idle', walk: 'pistol-walk', sprint: 'pistol-run', die: 'hit-reaction', 'attack-melee-right': 'zombie-attack', 'holding-right-shoot': 'firing-rifle' };
+const SURVIVOR_CLIP_MAP_BARE = { idle: 'rifle-aiming-idle', walk: 'walking', sprint: 'rifle-run', die: 'hit-reaction', 'attack-melee-right': 'zombie-attack', 'holding-right-shoot': 'firing-rifle' };
+
 class CharacterInstance {
   constructor(type) {
+    this.type = type;
     const tpl = characterTemplates[type] || characterTemplates.survivor;
-    this.root = tpl ? tpl.scene.clone(true) : new THREE.Group();
+    // clone(true) comum do three.js NÃO rebind o esqueleto do SkinnedMesh pros ossos clonados
+    // (ele reusa a referência do skeleton original) — com personagens reais riggeados (Mixamo)
+    // isso quebra a deformação. SkeletonUtils.clone faz o rebind corretamente.
+    this.root = tpl ? skeletonClone(tpl.scene) : new THREE.Group();
     this.mixer = tpl ? new THREE.AnimationMixer(this.root) : null;
     this.clips = {};
     this.actions = {};
     this.current = null;
     this.oneShot = null;
     if (tpl) for (const clip of tpl.animations) this.clips[clip.name] = clip;
-    this.armRight = this.root.getObjectByName('arm-right');
+    this.armRight = this.root.getObjectByName('mixamorigRightHand') || this.root.getObjectByName('arm-right');
     this.holdPoint = new THREE.Group();
-    this.holdPoint.position.set(-0.02, -0.22, 0.05);
-    this.holdPoint.rotation.set(-0.2, 0, 0);
+    this.holdPoint.position.set(0, 0, 0.09);
+    this.holdPoint.rotation.set(-Math.PI / 2, 0, 0);
     if (this.armRight) this.armRight.add(this.holdPoint);
     else this.root.add(this.holdPoint);
     this.heldType = undefined;
   }
+  resolveClip(name) {
+    if (this.type !== 'survivor') return ZOMBIE_CLIP_MAP[name] || name;
+    const map = this.heldType === 'pistola' ? SURVIVOR_CLIP_MAP_GUN : SURVIVOR_CLIP_MAP_BARE;
+    return map[name] || name;
+  }
   action(name) {
-    if (!this.mixer || !this.clips[name]) return null;
-    if (!this.actions[name]) this.actions[name] = this.mixer.clipAction(this.clips[name]);
-    return this.actions[name];
+    const clipName = this.resolveClip(name);
+    if (!this.mixer || !this.clips[clipName]) return null;
+    if (!this.actions[clipName]) this.actions[clipName] = this.mixer.clipAction(this.clips[clipName]);
+    return this.actions[clipName];
   }
   play(name, { fade = 0.18 } = {}) {
-    if (this.current === name) return;
+    const resolved = this.resolveClip(name);
+    if (this.current === resolved) return;
     const next = this.action(name);
     if (!next) return;
     next.reset().setLoop(THREE.LoopRepeat).fadeIn(fade).play();
     if (this.current) {
-      const prev = this.action(this.current);
-      if (prev) prev.fadeOut(fade);
+      const prevAct = this.actions[this.current];
+      if (prevAct) prevAct.fadeOut(fade);
     }
-    this.current = name;
+    this.current = resolved;
   }
   playOnce(name, { fade = 0.08, hold = true } = {}) {
     const act = this.action(name);
@@ -412,11 +473,10 @@ function makeLabelSprite(text, color, fontSize = 26) {
   return spr;
 }
 
-const ZOMBIE_VARIANTS = ['zombie', 'zombie', 'zombie', 'zombieSkeleton', 'zombieVampire'];
 function pickZombieVariant(id) {
-  // determinístico por id pra não trocar de visual a cada snapshot
-  let h = 0; for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-  return ZOMBIE_VARIANTS[h % ZOMBIE_VARIANTS.length];
+  // por enquanto só temos um modelo de zumbi real (enviado pelo usuário via Mixamo);
+  // dá pra variar com tingir/recolorir depois se quiser mais variedade visual.
+  return 'zombie';
 }
 
 function playerVisual(name, isSelf, id) {
@@ -431,7 +491,8 @@ function playerVisual(name, isSelf, id) {
   return g;
 }
 function zombieVisual(id) {
-  const inst = new CharacterInstance(pickZombieVariant(id));
+  const variant = pickZombieVariant(id);
+  const inst = new CharacterInstance(variant);
   inst.play('idle');
   const g = inst.root;
   g.userData.character = inst;
@@ -463,8 +524,7 @@ function placeAt(obj, x, z, ry = 0) {
 }
 
 const GRAVEYARD_POI_INDEX = 2; // "Hospital de Campanha" ganha um toque de cemitério/necrópole
-const HOUSE_KEYS = ['building-sample-house-a', 'building-sample-house-b', 'building-sample-house-c'];
-const TOWER_KEYS = ['building-sample-tower-a', 'building-sample-tower-b', 'building-sample-tower-c', 'building-sample-tower-d'];
+const MARKET_POI_INDEX = 4; // "Posto de Gasolina" ganha um mercadinho abandonado saqueável
 const BARRICADE_DOOR_KEYS = ['barricade-doorway-a', 'barricade-doorway-b', 'barricade-doorway-c'];
 const BARRICADE_WIN_KEYS = ['barricade-window-a', 'barricade-window-b', 'barricade-window-c'];
 const CRYPT_KEYS = ['crypt-a', 'crypt-b', 'crypt-small'];
@@ -478,6 +538,11 @@ function buildPOIs() {
       const a = Math.random() * Math.PI * 2, r = Math.random() * poi.r * 0.65;
       const building = cloneProp(key);
       placeAt(building, poi.x + Math.cos(a) * r, poi.z + Math.sin(a) * r, Math.random() * Math.PI * 2);
+      if (!useTower && Math.random() < 0.7) {
+        // cerca + arvore ao redor de casas, pra ficar com cara de bairro abandonado
+        placeAt(cloneProp('house-fence'), building.position.x + Math.cos(a) * 2.6, building.position.z + Math.sin(a) * 2.6, a + Math.PI / 2);
+        if (Math.random() < 0.6) placeAt(cloneProp(Math.random() < 0.5 ? 'house-tree-small' : 'house-tree-large'), building.position.x - Math.cos(a) * 2.2, building.position.z - Math.sin(a) * 2.2, Math.random() * Math.PI * 2);
+      }
       if (Math.random() < 0.6) {
         const bKey = Math.random() < 0.5 ? BARRICADE_DOOR_KEYS[Math.floor(Math.random() * BARRICADE_DOOR_KEYS.length)] : BARRICADE_WIN_KEYS[Math.floor(Math.random() * BARRICADE_WIN_KEYS.length)];
         const barricade = cloneProp(bKey);
@@ -494,10 +559,68 @@ function buildPOIs() {
       placeAt(cloneProp(CRYPT_KEYS[Math.floor(Math.random() * CRYPT_KEYS.length)]), poi.x + poi.r * 0.3, poi.z - poi.r * 0.3, Math.random() * Math.PI * 2);
       placeAt(cloneProp('altar-stone'), poi.x, poi.z + poi.r * 0.15, 0);
     }
+    if (idx === MARKET_POI_INDEX) buildMarket(poi.x - poi.r * 0.3, poi.z + poi.r * 0.25);
     const label = makeLabelSprite(poi.name, '#d8c98a', 30);
     label.position.set(poi.x, heightAt(poi.x, poi.z) + 9, poi.z);
     scene.add(label);
   });
+}
+
+// mercadinho abandonado, montado peça por peça (grade 4x3 "unidades" da Mini Market, escaladas 2.2x
+// pra ficar em escala humana — o pacote original é modelado em miniatura) — interior saqueável.
+function buildMarket(originX, originZ) {
+  const MS = 2.2, UNIT = 1 * MS;
+  const groundY = heightAt(originX, originZ);
+  const put = (key, gx, gz, ry = 0) => {
+    const obj = cloneProp(key);
+    obj.scale.multiplyScalar(MS);
+    obj.position.set(originX + gx * UNIT, groundY, originZ + gz * UNIT);
+    obj.rotation.y = ry;
+    scene.add(obj);
+  };
+  for (let gx = 0; gx < 4; gx++) for (let gz = 0; gz < 3; gz++) put('mkt-floor', gx, gz);
+  put('mkt-wall-corner', -0.5, -0.5, 0); put('mkt-wall-corner', 3.5, -0.5, Math.PI / 2);
+  put('mkt-wall-corner', -0.5, 2.5, -Math.PI / 2); put('mkt-wall-corner', 3.5, 2.5, Math.PI);
+  put('mkt-wall-door', 1, -0.5, 0); put('mkt-wall-window', 2, -0.5, 0); put('mkt-wall', 0, -0.5, 0);
+  put('mkt-wall-window', 0, 2.5, Math.PI); put('mkt-wall', 1, 2.5, Math.PI); put('mkt-wall', 2, 2.5, Math.PI);
+  put('mkt-column', -0.5, 1); put('mkt-column', 3.5, 1);
+  put('mkt-shelf-boxes', 0.5, 0.6); put('mkt-shelf-bags', 1.5, 0.6); put('mkt-shelf-end', 2.4, 0.6, Math.PI / 2);
+  put('mkt-freezer-stand', 0.5, 1.7, Math.PI); put('mkt-freezer', 1.7, 1.7, Math.PI);
+  put('mkt-display-fruit', 2.6, 1.7, Math.PI); put('mkt-display-bread', 3.1, 1.7, Math.PI);
+  put('mkt-cash-register', 3.1, -0.1); put('mkt-cart', 0.2, -0.1, 0.3); put('mkt-basket', 0.6, -0.1, -0.2);
+  put('mkt-bottle-return', 3.3, 1.1, Math.PI / 2);
+  const label = makeLabelSprite('Mercadinho Abandonado', '#9fe06a', 24);
+  label.position.set(originX + UNIT * 1.5, groundY + 6, originZ + UNIT);
+  scene.add(label);
+}
+
+// ponte sobre um riacho — marco visual fixo no mapa, fora das POIs
+function buildBridgeLandmark() {
+  const bx = 70, bz = 140; // entre "Vila Abandonada" e "Torre de Rádio"
+  const groundY = heightAt(bx, bz);
+  const water = new THREE.Mesh(
+    new THREE.PlaneGeometry(7, 70),
+    new THREE.MeshStandardMaterial({ color: 0x24424a, roughness: 0.25, metalness: 0.08, transparent: true, opacity: 0.88 })
+  );
+  water.rotation.x = -Math.PI / 2;
+  water.position.set(bx, groundY + 0.03, bz);
+  water.rotation.z = Math.PI / 2;
+  scene.add(water);
+  const BS = 2.6;
+  for (let i = -7; i <= 7; i++) {
+    const seg = cloneProp('bridge-deck');
+    seg.scale.multiplyScalar(BS);
+    seg.rotation.y = Math.PI / 2;
+    seg.position.set(bx, groundY, bz + i * BS);
+    scene.add(seg);
+    if (i % 2 === 0) {
+      const pillar = cloneProp('bridge-pillar');
+      pillar.scale.multiplyScalar(BS);
+      pillar.rotation.y = Math.PI / 2;
+      pillar.position.set(bx, groundY, bz + i * BS);
+      scene.add(pillar);
+    }
+  }
 }
 
 function weightedPick(weighted) {
@@ -546,7 +669,7 @@ document.addEventListener('pointerlockchange', () => {
 
 socket.on('welcome', (w) => {
   myId = w.id; MAP_SIZE = w.mapSize; POIS = w.pois;
-  scatterDecor(); buildPOIs();
+  scatterDecor(); buildPOIs(); buildBridgeLandmark();
 });
 socket.on('state', (s) => { prevState = latestState; latestState = s; window.__lastState = s; });
 
@@ -624,11 +747,16 @@ const prevPos = new Map(); // id -> {x,z,t} pra estimar velocidade e escolher an
 
 let camDist = 8.5, camHeight = 5.2;
 let lastT = performance.now();
+let assetsLoaded = false;
+assetsReady.then(() => { assetsLoaded = true; });
 function animate() {
   requestAnimationFrame(animate);
   const now = performance.now(); const dt = Math.min(.1, (now - lastT) / 1000); lastT = now;
   sendInput();
-  const s = latestState;
+  // só começa a criar visuais (jogadores/zumbis/loot) depois que os modelos 3D terminaram de
+  // carregar — senão um zumbi que aparece no primeiro "state" (antes dos assets prontos) fica
+  // com uma malha vazia pra sempre, já que o syncGroup só cria o mesh de cada id uma única vez.
+  const s = assetsLoaded ? latestState : null;
   if (s) {
     const me = s.players.find(p => p.id === myId);
     syncGroup(playerMeshes, s.players, (p) => playerVisual(p.name, p.id === myId, p.id), (mesh, p) => {

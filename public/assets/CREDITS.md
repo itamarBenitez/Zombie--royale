@@ -13,6 +13,16 @@ configurações da organização.
   rochas, tocos, cercas, flores, cogumelos).
 - **Quaternius / Tomás Laulhé** — via `RobotExpressive.glb` do próprio repositório
   do three.js (não usado na versão final, mas avaliado durante o desenvolvimento).
+- **Kenney (www.kenney.nl)** — Mini Market (interior saqueável: prateleiras,
+  freezers, caixa registradora, carrinho/cesta), City Kit: Commercial (prédios
+  comerciais e marquises), City Kit: Roads (segmento de ponte dedicado +
+  pilares), City Kit: Urban / "City Kit (Suburban)" (21 variações de casa,
+  cercas e árvores).
+- **Personagens**: `characters/survivor.glb` e `characters/zombie.glb` foram
+  montados a partir de arquivos Mixamo (Adobe) fornecidos pelo usuário —
+  modelo + esqueleto + animações, convertidos de FBX para GLB localmente
+  (sem reenvio para serviço externo). Licença Mixamo: uso livre em projetos,
+  comerciais inclusive, sem exigir atribuição (ver termos da Adobe/Mixamo).
 
 Licença CC0: https://creativecommons.org/publicdomain/zero/1.0/
 
